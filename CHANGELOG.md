@@ -22,6 +22,7 @@
 - Sidebar: juniors, and a *Bookings, parts and absences* section; a centre file fills them and *Download this centre* saves them.
 - *Find a better set-up*: choose every day, racing or OCBA.
 - *What matters*: one at a time (tornado) or all at once (Morris), with a chart of each assumption's size of effect and its spread.
+- The sidebar collapses fully on a wide screen. It used to leave a 100 px strip behind and keep the page pushed right.
 
 ### Tests
 

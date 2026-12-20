@@ -63,9 +63,11 @@ CSS = """
   /* the four headline tiles: two to a row when four would not fit */
   .st-key-headline [data-testid="stHorizontalBlock"] { flex-wrap: wrap; row-gap: 1rem; }
   .st-key-headline [data-testid="stColumn"] { flex: 1 1 200px !important; min-width: 200px; }
-  /* wide enough for the shift table on a big screen; Streamlit's own width elsewhere */
+  /* wide enough for the shift table on a big screen; Streamlit's own width elsewhere.
+     Only while open: a minimum width on a collapsed sidebar leaves a strip of it on
+     screen and pushes the page right. */
   @media (min-width: 1200px) {
-    section[data-testid="stSidebar"] { min-width: 400px; }
+    section[data-testid="stSidebar"][data-collapsed="false"] { min-width: 400px; }
   }
 </style>
 """
