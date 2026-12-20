@@ -88,6 +88,30 @@ class TestStatistics:
         assert mean == pytest.approx(x.mean())
         assert half == pytest.approx((hi - lo) / 2)
 
+    @pytest.mark.parametrize("level", [0.8, 0.99, 0.995])
+    def test_interval_at_other_levels_matches_scipy(self, level: float) -> None:
+        x = np.array([3.0, 5.0, 4.0, 6.0, 7.0])
+        _, half = interval(x, level)
+        lo, hi = stats.t.interval(level, len(x) - 1, loc=x.mean(), scale=stats.sem(x))
+        assert half == pytest.approx((hi - lo) / 2)
+
+    def test_holm_steps_down(self) -> None:
+        from vssim.experiment import holm
+
+        # sorted: .005 <= .05/4, .01 <= .05/3, .03 > .05/2: stop there
+        assert holm([0.01, 0.04, 0.03, 0.005]) == [True, False, False, True]
+        assert holm([0.2, 0.3]) == [False, False]
+        assert holm([]) == []
+
+    def test_p_worse_is_the_paired_t_test(self) -> None:
+        from vssim.experiment import _p_worse
+
+        x = np.array([3.0, 5.0, 4.0, 6.0, 7.0])
+        assert _p_worse(x) == pytest.approx(stats.ttest_1samp(x, 0.0).pvalue)
+        assert _p_worse(-x) == 1.0  # the rival is better: never "worse"
+        assert _p_worse(np.array([2.0, 2.0, 2.0])) == 0.0
+        assert _p_worse(np.array([1.0])) == 1.0
+
     def test_interval_edge_cases(self) -> None:
         assert all(math.isnan(v) for v in interval([]))
         assert interval([2.0])[0] == 2.0 and math.isnan(interval([2.0])[1])
@@ -312,3 +336,65 @@ def test_page_script_prints_nothing_by_accident() -> None:
         if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
     ]
     assert strays == []
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "text"),
+    [
+        ("net_profit", 1204.4, "+$1,204"),
+        ("net_profit", -50.0, "-$50"),
+        ("renege_rate", 2.06, "+2.1 pp"),
+        ("wait_bay", -3.54, "-3.5 min"),
+        ("completed", 0.0, "+0.0"),
+        ("completed", math.nan, "—"),
+    ],
+)
+def test_differences_carry_their_unit(key: str, value: float, text: str) -> None:
+    assert KPI[key].format_delta(value) == text
+
+
+def test_app_starts_streamlit_with_the_dashboard_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+
+    from vssim.cli import main
+    from vssim.dashboard import SETTINGS
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(subprocess, "call", lambda command: seen.append(command) or 0)
+    assert main(["app", "-p", "8600", "--headless"]) == 0
+    (command,) = seen
+    assert command[1:4] == ["-m", "streamlit", "run"]
+    assert command[4].endswith("dashboard.py")
+    assert "--server.port=8600" in command and "--server.headless=true" in command
+    assert all(f"--{k}={v}" in command for k, v in SETTINGS.items())
+
+
+@pytest.mark.slow
+def test_a_centre_file_beyond_the_sidebar_is_fitted_not_fatal() -> None:
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+
+        from vssim import params as p
+        from vssim.dashboard import _load_centre
+        from vssim.engine import Scenario
+
+        if "loaded" not in st.session_state:
+            big = Scenario(p.Facility(general_bays=40), horizon=90.0, demand=5.0)
+            st.session_state["loaded"] = _load_centre(big)
+        st.number_input("General bays", 1, 30, key="general_bays")
+        st.slider("Hours open", 2, 24, key="hours")
+        st.slider("Demand", 0.25, 3.0, key="demand")
+
+    app = AppTest.from_function(page, default_timeout=60)
+    app.run()
+    assert not app.exception, app.exception
+    assert app.session_state["general_bays"] == 30
+    assert app.session_state["hours"] == 2
+    assert app.session_state["demand"] == 3.0
+    notes = app.session_state["loaded"]
+    assert any("general bays 40 → 30" in n for n in notes)
+    assert any("demand 5 → 3" in n for n in notes)

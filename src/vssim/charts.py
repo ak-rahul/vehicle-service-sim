@@ -1,8 +1,15 @@
 """Interactive figures for the dashboard (Plotly).
 
 One palette for everything, checked for colour-blind separation on the
-dashboard's dark surface. DES is always blue and the hybrid always orange;
+dashboard's dark surface. DES is always blue and the hybrid always vermilion;
 outcomes and personalities keep their colours in every chart.
+
+Every set of colours that shares a chart passes the dataviz validator's
+all-pairs checks on ``SURFACE`` (OKLab ΔE ≥ 8 under protanopia and
+deuteranopia, ≥ 15 for normal vision, ≥ 3:1 contrast): the two models; the
+three outcomes; the personality ramp (ordinal). Across charts no outcome can
+pass for a model at a glance (normal-vision ΔE ≥ 15). The grey for vehicles
+still inside is context, not a category, and is kept out of the check.
 """
 
 from __future__ import annotations
@@ -26,11 +33,11 @@ INK_2 = "#9aa0ab"
 GRID = "#262b36"
 AXIS = "#3a404c"
 
-MODEL_COLOURS = {"DES": "#5b8fe0", "Hybrid": "#e2643a"}
+MODEL_COLOURS = {"DES": "#5b8fe0", "Hybrid": "#e05a3a"}
 OUTCOME_COLOURS = {
-    "completed": "#14ae8a",
-    "balked": "#cf8c12",
-    "reneged": "#e04a6e",
+    "completed": "#1ab28c",
+    "balked": "#bc9a1a",
+    "reneged": "#a85186",
     "in_system": "#5d6472",
 }
 OUTCOME_LABELS = {
@@ -51,8 +58,30 @@ PERSONALITY_RAMP = {
 TURN_COLOURS = {"low": "#2a9fd0", "high": "#c98a1a"}
 
 
+FACILITY_FIELDS = ("advisors", "inspection_bays", "general_bays", "express_bays", "mechanics")
+
 PERSONALITY_SYMBOLS = ("circle", "diamond", "square", "triangle-up")
 """A second cue beside the ramp's lightness, which is close between neighbours."""
+
+
+def _luminance(colour: str) -> float:
+    def channel(c: int) -> float:
+        x = c / 255
+        return x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (channel(int(colour[i : i + 2], 16)) for i in (1, 3, 5))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a: str, b: str) -> float:
+    """WCAG contrast ratio of two ``#rrggbb`` colours."""
+    hi, lo = sorted((_luminance(a), _luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def ink_on(fill: str) -> str:
+    """The text colour, dark or white, that reads best on ``fill``."""
+    return max((SURFACE, "#ffffff"), key=lambda ink: contrast(ink, fill))
 
 
 def personality_colours(params: p.Params) -> dict[str, str]:
@@ -145,7 +174,7 @@ def outcomes(runs: Sequence[Run]) -> go.Figure:
             text=[str(v) if v else "" for v in values],
             textposition="inside",
             insidetextanchor="middle",
-            textfont={"color": "#ffffff"},
+            textfont={"color": ink_on(OUTCOME_COLOURS[outcome])},
             hovertemplate=f"%{{y}} · {OUTCOME_LABELS[outcome]}: %{{x}} vehicles<extra></extra>",
         )
     fig.update_layout(barmode="stack")
@@ -348,7 +377,7 @@ def by_personality(runs: Sequence[Run]) -> go.Figure:
                 textposition="inside",
                 textangle=0,
                 insidetextanchor="middle",
-                textfont={"color": "#ffffff"},
+                textfont={"color": ink_on(OUTCOME_COLOURS[outcome])},
                 hovertemplate=f"{run.name} · %{{y}} · {OUTCOME_LABELS[outcome]}: %{{x:.1f}}%<extra></extra>",
             )
     fig.update_layout(barmode="stack", uniformtext={"minsize": 10, "mode": "hide"})
@@ -452,37 +481,65 @@ def hourly(runs: Sequence[Run]) -> go.Figure:
 # ─── The sweep ─────────────────────────────────────────────────────────────────
 
 
+CONTENDER = "#c9c3b5"
+"""Facilities the data cannot tell from the best: a light ink, not a model colour."""
+RULED_OUT = "#4a5160"
+"""Facilities shown to be worse: recede towards the surface."""
+
+
 def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None) -> go.Figure:
-    """Every facility tried: head-count against the objective, best marked."""
+    """Every facility tried: head-count against the objective, best marked.
+
+    Contenders (statistically tied with the best) are drawn in light ink, the
+    rest recede; the best is a star and today's set-up a ring. Shape and the
+    legend carry each role as well as colour.
+    """
     fig = go.Figure()
     label = KPI[kpi].label
-    custom = results[
-        ["advisors", "inspection_bays", "general_bays", "express_bays", "mechanics"]
-    ].to_numpy()
-    fig.add_scatter(
-        x=results["staff"],
-        y=results[kpi],
-        mode="markers",
-        name="facility tried",
-        marker={
-            "color": MODEL_COLOURS["DES"],
-            "size": 9,
-            "opacity": 0.75,
-            "line": {"color": SURFACE, "width": 1.5},
-        },
-        error_y={
-            "type": "data",
-            "array": results[f"{kpi}_ci"].fillna(0),
-            "color": GRID,
-            "thickness": 1,
-            "width": 0,
-        },
-        customdata=custom,
-        hovertemplate="%{customdata[0]} adv · %{customdata[1]} insp · %{customdata[2]} gen · "
+    tied = (
+        results["contender"].astype(bool)
+        if "contender" in results
+        else pd.Series(True, index=results.index)
+    )
+    hover = (
+        "%{customdata[0]} adv · %{customdata[1]} insp · %{customdata[2]} gen · "
         "%{customdata[3]} exp · %{customdata[4]} mech (0: one per bay)<br>"
         + label
-        + ": %{y:,.1f}<extra></extra>",
+        + ": %{customdata[5]}<extra>%{fullData.name}</extra>"
     )
+    for name, rows, colour in (
+        ("worse than the best", results[~tied], RULED_OUT),
+        ("contender", results[tied], CONTENDER),
+    ):
+        if rows.empty:
+            continue
+        custom = [
+            [
+                *r[list(FACILITY_FIELDS)].astype(int).tolist(),
+                KPI[kpi].format_ci(r[kpi], r[f"{kpi}_ci"]),
+            ]
+            for _, r in rows.iterrows()
+        ]
+        fig.add_scatter(
+            x=rows["staff"],
+            y=rows[kpi],
+            mode="markers",
+            name=name,
+            marker={
+                "color": colour,
+                "size": 9,
+                "line": {"color": SURFACE, "width": 1.5},
+            },
+            error_y={
+                "type": "data",
+                "array": rows[f"{kpi}_ci"].fillna(0),
+                "color": colour,
+                "thickness": 1,
+                "width": 0,
+            },
+            customdata=custom,
+            hovertemplate=hover,
+        )
     best = results.iloc[0]
     fig.add_scatter(
         x=[best["staff"]],
@@ -490,8 +547,8 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
         mode="markers",
         name="best",
         marker={
-            "color": MODEL_COLOURS["Hybrid"],
-            "size": 14,
+            "color": INK,
+            "size": 16,
             "symbol": "star",
             "line": {"color": SURFACE, "width": 1.5},
         },
@@ -511,7 +568,7 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
                 y=match[kpi],
                 mode="markers",
                 name="today's set-up",
-                marker={"color": INK, "size": 14, "symbol": "circle-open", "line": {"width": 2}},
+                marker={"color": INK, "size": 16, "symbol": "circle-open", "line": {"width": 2}},
                 hoverinfo="skip",
             )
     fig.update_xaxes(title_text="staff on shift", dtick=1)

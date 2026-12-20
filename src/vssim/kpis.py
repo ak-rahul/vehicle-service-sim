@@ -56,6 +56,23 @@ class Kpi:
             return f"{value:.1f} min"
         return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.1f}"
 
+    def format_delta(self, value: float | None) -> str:
+        """A signed difference, e.g. ``+$1,204``, ``-3.5 min`` or ``+2.1 pp``.
+
+        A difference of two percentages is in percentage points, not percent.
+        """
+        if value is None or math.isnan(value):
+            return "—"
+        sign = "+" if value >= 0 else "-"
+        size = abs(value)
+        if self.unit == "$":
+            return f"{sign}${size:,.0f}"
+        if self.unit == "%":
+            return f"{sign}{size:.1f} pp"
+        if self.unit == "min":
+            return f"{sign}{size:.1f} min"
+        return f"{sign}{size:,.1f}"
+
     def format_ci(self, mean: float | None, half: float | None) -> str:
         """``mean ± half`` with the unit once, e.g. ``41.6 ± 5.0 min`` or ``$1,529 ± 283``."""
         if half is None or math.isnan(half) or half == 0 or mean is None or math.isnan(mean):

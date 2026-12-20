@@ -28,7 +28,7 @@ from vssim import config as cfg
 from vssim import params as p
 from vssim.engine import MODEL_NAMES, MODELS, Run, Scenario, simulate
 from vssim.experiment import DEMANDS, OBJECTIVES, compare, grid, sensitivity, stress, sweep
-from vssim.kpis import KPI, KPIS, kpis
+from vssim.kpis import KPI, KPIS, Kpi, kpis
 
 log = logging.getLogger("vssim")
 
@@ -358,7 +358,7 @@ def cmd_compare(args: argparse.Namespace) -> int:
                 k.label,
                 k.format_ci(r["des"], r["des_ci"]),
                 k.format_ci(r["hybrid"], r["hybrid_ci"]),
-                _diff(r),
+                _diff(k, r),
             ]
         )
     print(
@@ -372,11 +372,10 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
-def _diff(r: dict[str, float]) -> str:
+def _diff(k: Kpi, r: dict[str, float]) -> str:
     if math.isnan(r["diff"]):
         return ""
-    sign = "+" if r["diff"] > 0 else ""
-    return f"{sign}{r['diff']:,.1f}" + (" *" if r["significant"] else "")
+    return k.format_delta(r["diff"]) + (" *" if r["significant"] else "")
 
 
 def cmd_stress(args: argparse.Namespace) -> int:
@@ -400,7 +399,7 @@ def cmd_stress(args: argparse.Namespace) -> int:
                 f"×{r['demand']:g}",
                 k.format_ci(r["des"], r["des_ci"]),
                 k.format_ci(r["hybrid"], r["hybrid_ci"]),
-                _diff(r),
+                _diff(k, r),
             ]
             for r in table[table["kpi"] == key].to_dict("records")
         ]

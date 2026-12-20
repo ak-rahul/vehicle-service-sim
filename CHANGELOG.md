@@ -34,7 +34,7 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - `compare`: both models over N paired days, with 95% intervals and a paired difference.
 - **`stress`** and the dashboard's *Under pressure* tab: both models across demand levels, to show where they part company.
 - `sweep`: every combination of counts over the same days, ranked by profit, value, wait or completion, with each set-up's paired gap to the best and a *contender* flag.
-- **Racing sweep** (`-f`): set-ups clearly worse than the leader drop out early. On the default grid it finds the same best set-up with 40–55% of the simulated days.
+- **Racing sweep** (`-f`): set-ups clearly worse than the leader drop out early. Each round's drops are corrected for multiple comparisons (Holm), so a set-up as good as the leader is dropped in at most 5% of rounds; on the default grid it keeps every contender the full sweep finds.
 - **`sens`** and the dashboard's *What matters* tab: one-at-a-time sensitivity analysis with paired intervals, drawn as a tornado diagram.
 - Parallel across cores, falling back to one process where a pool cannot start.
 
@@ -44,6 +44,7 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - A rebuilt dashboard: headline numbers with intervals, seven tabs, a sweep that can apply its result, CSV downloads.
 - The dashboard holds its layout at any width: the sidebar is wide only on big screens, its inputs stack in reading order on a phone, the headline tiles go two to a row instead of truncating, and side-by-side charts stack when either would be squeezed. Chart legends sit under the title and grow downwards, so they never cover it. Streamlit's magic is off, so no stray string in the page script can be printed onto the page, and `vssim app` and `.streamlit/config.toml` use the same settings (a test keeps them in step).
 - Printed plates of a day, for reports and the README.
+- One palette, checked with a colour-vision validator: every set of colours sharing a chart stays apart under protanopia and deuteranopia, labels inside bars take whichever ink reads best on their fill, and no outcome colour can pass for a model colour. Differences carry their unit: `+$1,204`, `-3.5 min`, `+2.1 pp` (a difference of rates is in percentage points).
 
 ### The project
 

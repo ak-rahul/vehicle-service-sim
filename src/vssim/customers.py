@@ -66,7 +66,9 @@ class Job:
         """Draw every random attribute of vehicle ``vid``, always in the same order."""
         rng = job_stream(seed, vid)
         c, t, money = params.customers, params.times, params.money
-        personality = c.personalities[int(rng.choice(len(c.personalities), p=c.shares))]
+        shares = np.asarray(c.shares, dtype=float)
+        # Customers accepts shares within 1e-6 of one; numpy wants them exact.
+        personality = c.personalities[int(rng.choice(len(shares), p=shares / shares.sum()))]
         mood = float(np.clip(rng.normal(c.mood_mean, c.mood_std), c.mood_floor, 1.0))
         patience = personality.patience.draw(rng)
         express = bool(rng.random() < params.jobs.express_share)

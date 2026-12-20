@@ -316,7 +316,7 @@ What *best* means is your choice, and each choice has a blind spot:
 
 If the best set-up sits at the edge of a range (for example the most general bays you allowed), the true best is probably outside it: widen the range.
 
-**Racing** (`-f`, on by default in the dashboard). A large grid is mostly set-ups that are plainly worse. Racing gives every set-up three days, drops those already significantly worse than the leader, then doubles the days for the rest, until `-r` days or one set-up is left. On the default 135-set-up grid with `-r 10` it simulates 40–55% of the facility-days and finds the same best; it can drop a contender the full sweep would have kept. A set-up raced out early keeps its shorter record (the `days` column) and is never a contender.
+**Racing** (`-f`, on by default in the dashboard). A large grid is mostly set-ups that are plainly worse. Racing gives every set-up three days, drops those already significantly worse than the leader, then doubles the days for the rest, until `-r` days or one set-up is left. Each round's drops are corrected for making many comparisons at once (Holm's method), so a set-up as good as the leader is rarely dropped. On the default 135-set-up grid with `-r 10` it simulates 66–91% of the facility-days, finds the same best and keeps the same contenders as the full sweep. A set-up raced out early keeps its shorter record (the `days` column) and is never a contender.
 
 ---
 
@@ -343,9 +343,9 @@ The longest bars are the numbers worth measuring at your own centre. The analysi
 
 `vssim plate` draws one day, both models side by side. Each vehicle is a thread from arrival to leaving, stacked in order of arrival:
 
-- a solid green thread ending in a dot: served;
-- a red thread ending in a bar: gave up waiting;
-- a lone ochre ring: drove past;
+- a solid teal thread ending in a dot: served;
+- a plum thread ending in a bar: gave up waiting;
+- a lone mustard ring: drove past;
 - a faint thread running to the edge: still inside at closing time.
 
 The shaded columns are the rush hours, darker where busier; hatched columns take no new vehicles. The format follows the file name: `.png`, `.svg` or `.pdf`.

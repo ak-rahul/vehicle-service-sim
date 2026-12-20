@@ -33,10 +33,12 @@ INK = "#2b2a27"
 INK_2 = "#77736a"
 RULE = "#d8d0c0"
 RUSH = "#e9dfcb"
+# The dashboard's outcome hues, stepped for paper: the three pass the dataviz
+# validator's all-pairs checks on PAPER (colour-blind ΔE ≥ 8, normal ≥ 15, ≥ 3:1).
 COLOURS = {
-    "completed": "#0f8c6f",
-    "balked": "#b5740a",
-    "reneged": "#d23a5f",
+    "completed": "#13997a",
+    "balked": "#a6860e",
+    "reneged": "#9a4680",
     "in_system": "#9a968c",
 }
 SERIF = ["Georgia", "DejaVu Serif", "serif"]

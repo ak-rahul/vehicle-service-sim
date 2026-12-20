@@ -154,3 +154,73 @@ def test_rejects_bad_arguments(kwargs: dict[str, object], error: type[Exception]
 def test_scenario_validation(kwargs: dict[str, float]) -> None:
     with pytest.raises(ValueError):
         Scenario(**kwargs)  # type: ignore[arg-type]
+
+
+def test_bay_is_chosen_when_the_vehicle_reaches_the_bays() -> None:
+    # The only express bay is staffed for the first quarter hour. Vehicles that
+    # reach the bays after that must use a general bay, not wait for an express
+    # bay nobody will ever staff again.
+    scenario = Scenario(
+        facility=p.Facility(express_bays=0),
+        demand=4.0,
+        shifts=(p.Shift("express_bays", 0, 0.25, 1),),
+    )
+    early_express = 0
+    for seed in range(8):
+        v = simulate("des", scenario, seed=seed).visits
+        early_express += int((v["express"] & (v["arrived"] < 15)).sum())
+        stuck = (v["stage"] == "Express") & v["outcome"].isin(["reneged", "in_system"])
+        assert not stuck.any(), v[stuck]
+    assert early_express > 0  # the test exercised the case it is about
+
+
+def test_a_wait_granted_as_patience_runs_out_is_served_not_leaked() -> None:
+    import simpy
+
+    from vssim.engine import Visit, _queue
+
+    class OnTheDot:
+        mood = None
+
+        def priority(self) -> int:
+            return 1
+
+        def gives_up_after(self) -> float:
+            return 5.0
+
+        def waited(self, minutes: float) -> None:
+            pass
+
+    env = simpy.Environment()
+    bay = simpy.PriorityResource(env, capacity=1)
+    outcome: list[object] = []
+
+    def holder():  # type: ignore[no-untyped-def]
+        with bay.request(priority=1) as req:
+            yield req
+            yield env.timeout(5.5)  # frees the bay the instant the customer gives up
+
+    def customer():  # type: ignore[no-untyped-def]
+        yield env.timeout(0.5)  # joins after the holder, so the release is processed first
+        visit = Visit(1, 0.5, "x", False, True, 5.0, None)
+        request, _ = yield from _queue(env, bay, OnTheDot(), visit)  # type: ignore[arg-type]
+        outcome.append(request)
+        if request is not None:
+            bay.release(request)
+
+    env.process(holder())
+    env.process(customer())
+    env.run()
+    assert outcome and outcome[0] is not None
+    assert bay.count == 0  # nothing left holding the bay
+
+
+def test_personality_shares_need_not_sum_to_one_exactly() -> None:
+    from dataclasses import replace
+
+    from vssim.customers import Job
+
+    third = 0.3333333  # sums to 0.9999999: accepted by Customers, refused by numpy
+    people = tuple(replace(q, share=third) for q in D.customers.personalities)
+    params = replace(D, customers=replace(D.customers, personalities=people))
+    Job.draw(1, 0, params)

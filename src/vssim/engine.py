@@ -303,7 +303,9 @@ def _queue(
     visit.queued += wait
     visit.queue_joined = None
     customer.waited(wait)
-    if request in fired:
+    # ``triggered`` as well as ``in fired``: a unit freed at the very instant
+    # patience runs out is already granted, and cancel() would not hand it back.
+    if request in fired or request.triggered:
         return request, wait
     request.cancel()
     return None, wait
@@ -326,8 +328,10 @@ def _vehicle(
         for stage, wait_field, service in (
             ("Advisor", "wait_advisor", job.advisor),
             ("Inspection", "wait_inspection", job.inspection),
-            (centre.bay_for(job), "wait_bay", job.bay_time),
+            ("Bay", "wait_bay", job.bay_time),
         ):
+            if stage == "Bay":  # chosen on reaching the bays: rotas may have changed since
+                stage = centre.bay_for(job)
             visit.stage = stage
             resource = centre.resources[stage]
             request, wait = yield from _queue(env, resource, customer, visit)

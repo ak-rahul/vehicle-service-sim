@@ -54,8 +54,10 @@ def replicate(
     return frame
 
 
-def interval(values: Sequence[float] | pd.Series | np.ndarray) -> tuple[float, float]:
-    """Mean and 95 % t-interval half-width, ignoring NaNs.
+def interval(
+    values: Sequence[float] | pd.Series | np.ndarray, level: float = 0.95
+) -> tuple[float, float]:
+    """Mean and Student-t interval half-width at ``level`` (95 % by default), ignoring NaNs.
 
     The half-width is NaN when fewer than two values remain.
     """
@@ -66,7 +68,7 @@ def interval(values: Sequence[float] | pd.Series | np.ndarray) -> tuple[float, f
     mean = float(x.mean())
     if len(x) < 2:
         return mean, math.nan
-    half = float(stats.t.ppf(0.975, len(x) - 1) * x.std(ddof=1) / math.sqrt(len(x)))
+    half = float(stats.t.ppf(0.5 + level / 2, len(x) - 1) * x.std(ddof=1) / math.sqrt(len(x)))
     return mean, half
 
 
@@ -270,6 +272,36 @@ def _summary(facility: p.Facility, days: pd.DataFrame) -> dict[str, float]:
     return row
 
 
+def _p_worse(diffs: np.ndarray) -> float:
+    """Two-sided paired-t p-value that the mean of ``diffs`` (leader − rival) is zero.
+
+    1 when the rival is no worse on average or the data cannot say.
+    """
+    x = diffs[~np.isnan(diffs)]
+    if len(x) < 2 or not x.mean() > 0:
+        return 1.0
+    sd = float(x.std(ddof=1))
+    if sd == 0.0:
+        return 0.0  # worse on every single day, by the same amount
+    t = float(x.mean()) / (sd / math.sqrt(len(x)))
+    return float(2.0 * stats.t.sf(t, len(x) - 1))
+
+
+def holm(p_values: Sequence[float], alpha: float = 0.05) -> list[bool]:
+    """Holm's step-down test: which hypotheses to reject, family-wise error ≤ ``alpha``.
+
+    As safe as Bonferroni and never less powerful: the smallest p-value faces
+    alpha/m, the next alpha/(m − 1), and so on, stopping at the first that fails.
+    """
+    order = sorted(range(len(p_values)), key=lambda i: p_values[i])
+    reject = [False] * len(p_values)
+    for rank, i in enumerate(order):
+        if p_values[i] > alpha / (len(p_values) - rank):
+            break
+        reject[i] = True
+    return reject
+
+
 def _excluded(gap: float, half: float) -> bool:
     """Is this facility significantly worse than the best?"""
     return not math.isnan(half) and gap > half
@@ -303,6 +335,10 @@ def sweep(
     the days double for the rest until ``reps`` is reached or one is left. Most
     of a large grid is usually settled within the first round, so this costs a
     fraction of the full sweep; dropped facilities keep their shorter record.
+    Each round compares every survivor with the leader at once, so the drop
+    test is corrected for multiple comparisons (Holm's step-down): the chance
+    of wrongly dropping any facility as good as the leader stays at most 5 %
+    per round.
     """
     if not facilities:
         raise ValueError("nothing to sweep: no facilities given")
@@ -339,12 +375,10 @@ def sweep(
             continue
         scores = np.array([sign * days[i][goal.kpi].to_numpy(float) for i in alive])
         leader = int(np.nanargmax(np.nanmean(scores, axis=1))) if not np.isnan(scores).all() else 0
-        keep = []
-        for j, i in enumerate(alive):
-            gap, half = interval(scores[leader] - scores[j])
-            if j == leader or not _excluded(gap, half):
-                keep.append(i)
-        alive = keep
+        rivals = [j for j in range(len(alive)) if j != leader]
+        worse = holm([_p_worse(scores[leader] - scores[j]) for j in rivals])
+        dropped = {alive[j] for j, w in zip(rivals, worse, strict=True) if w}
+        alive = [i for i in alive if i not in dropped]
     if progress is not None and simulated < total:  # racing finished early
         progress(total, total)
 

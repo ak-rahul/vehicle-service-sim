@@ -38,7 +38,7 @@ from vssim.kpis import KPI, KPIS
 # would print a bare string in the page script onto the page.
 SETTINGS = {
     "theme.base": "dark",
-    "theme.primaryColor": "#e2643a",
+    "theme.primaryColor": "#e05a3a",
     "theme.backgroundColor": "#0b0e15",
     "theme.secondaryBackgroundColor": "#11151f",
     "theme.textColor": "#ece6d8",
@@ -68,6 +68,16 @@ CSS = """
 """
 
 FACILITY_KEYS = ("advisors", "inspection_bays", "general_bays", "express_bays", "mechanics")
+# The range of each sidebar widget. A loaded centre file is held to them.
+LIMITS: dict[str, tuple[float, float]] = {
+    "advisors": (1, 12),
+    "inspection_bays": (1, 12),
+    "general_bays": (1, 30),
+    "express_bays": (0, 12),
+    "mechanics": (0, 40),
+    "hours": (2, 24),
+    "demand": (0.25, 3.0),
+}
 F = TypeVar("F", bound=Callable[..., Any])
 
 HEADLINE = ("completion_rate", "renege_rate", "wait_entered", "net_profit")
@@ -101,17 +111,32 @@ def _shift_table(shifts: tuple[p.Shift, ...]) -> pd.DataFrame:
     ).astype({"resource": "string", "from": float, "to": float, "count": "Int64"})
 
 
-def _load_centre(scenario: Scenario) -> None:
-    """Put a centre file's values into the sidebar's widgets."""
+def _fit(key: str, value: float) -> float:
+    low, high = LIMITS[key]
+    return min(high, max(low, value))
+
+
+def _load_centre(scenario: Scenario) -> list[str]:
+    """Put a centre file's values into the sidebar's widgets.
+
+    Returns what had to change to fit them: a value outside a widget's range
+    would otherwise stop the page.
+    """
     f = scenario.facility
-    for key in FACILITY_KEYS:
-        st.session_state[key] = getattr(f, key) or 0
-    st.session_state["hours"] = max(2, min(24, round(scenario.horizon / 60)))
-    st.session_state["demand"] = min(3.0, max(0.25, scenario.demand))
+    wanted: dict[str, float] = {key: getattr(f, key) or 0 for key in FACILITY_KEYS}
+    wanted["hours"] = scenario.horizon / 60
+    wanted["demand"] = scenario.demand
+    changed = []
+    for key, value in wanted.items():
+        fitted = _fit(key, round(value) if key != "demand" else value)
+        if fitted != value:
+            changed.append(f"{key.replace('_', ' ')} {value:g} → {fitted:g}")
+        st.session_state[key] = int(fitted) if key != "demand" else float(fitted)
     st.session_state["overtime"] = scenario.overtime
     st.session_state["shift_rows"] = _shift_table(scenario.shifts)
     st.session_state.pop("shifts", None)  # the editor's own edits belong to the old table
     st.session_state["params"] = scenario.params
+    return changed
 
 
 def _centre_file() -> None:
@@ -123,16 +148,27 @@ def _centre_file() -> None:
     if upload is None:
         return
     digest = hashlib.sha256(upload.getvalue()).hexdigest()
-    if st.session_state.get("centre_digest") == digest:
-        return
-    try:
-        scenario = cfg.loads(upload.getvalue().decode("utf-8"))
-    except (cfg.ConfigError, UnicodeDecodeError) as exc:
-        st.error(f"{upload.name}: {exc}")
-        return
-    st.session_state["centre_digest"] = digest
-    _load_centre(scenario)
-    st.toast(f"Loaded {upload.name}")
+    if st.session_state.get("centre_digest") != digest:
+        try:
+            scenario = cfg.loads(upload.getvalue().decode("utf-8"))
+        except (cfg.ConfigError, UnicodeDecodeError) as exc:
+            st.error(f"{upload.name}: {exc}")
+            return
+        st.session_state["centre_digest"] = digest
+        changed = _load_centre(scenario)
+        st.session_state["centre_note"] = (
+            f"{upload.name}: outside the sidebar's range, so changed: {'; '.join(changed)}."
+            if changed
+            else None
+        )
+        st.toast(f"Loaded {upload.name}")
+    if st.session_state.get("centre_note"):
+        st.warning(st.session_state["centre_note"])
+
+
+def _ints(key: str) -> tuple[int, int]:
+    low, high = LIMITS[key]
+    return int(low), int(high)
 
 
 def _shifts(rows: pd.DataFrame) -> tuple[p.Shift, ...]:
@@ -159,24 +195,32 @@ def _sidebar() -> tuple[Scenario, int, int]:
         st.markdown("### The centre")
         # one row per pair, so a narrow screen stacks them in reading order
         left, right = st.columns(2)
-        left.number_input("Advisors", 1, 12, key="advisors", help="Desks booking vehicles in.")
+        left.number_input(
+            "Advisors", *_ints("advisors"), key="advisors", help="Desks booking vehicles in."
+        )
         right.number_input(
-            "Inspection bays", 1, 12, key="inspection_bays", help="Bays for the first inspection."
+            "Inspection bays",
+            *_ints("inspection_bays"),
+            key="inspection_bays",
+            help="Bays for the first inspection.",
         )
         left, right = st.columns(2)
-        left.number_input("General bays", 1, 30, key="general_bays", help="Bays for full repairs.")
+        left.number_input(
+            "General bays",
+            *_ints("general_bays"),
+            key="general_bays",
+            help="Bays for full repairs.",
+        )
         right.number_input(
             "Express bays",
-            0,
-            12,
+            *_ints("express_bays"),
             key="express_bays",
             help="Bays for small jobs. With none, small jobs queue for a general bay.",
         )
         left, _ = st.columns(2)
         left.number_input(
             "Mechanics",
-            0,
-            40,
+            *_ints("mechanics"),
             key="mechanics",
             help="A pool shared by every bay. 0: one mechanic per bay, bay and mechanic act as one.",
         )
@@ -184,15 +228,13 @@ def _sidebar() -> tuple[Scenario, int, int]:
         st.markdown("### The day")
         hours = st.slider(
             "Hours open",
-            2,
-            24,
+            *_ints("hours"),
             key="hours",
             help="The doors close after this.",
         )
         demand = st.slider(
             "Demand",
-            0.25,
-            3.0,
+            *LIMITS["demand"],
             step=0.05,
             key="demand",
             format="×%.2f",
@@ -267,11 +309,10 @@ def _tile(
     """A headline KPI: the hybrid's mean over the replications, and how far DES differs."""
     k = KPI[key]
     diff, significant = row["diff"], bool(row["significant"])
-    unit = "" if k.unit in ("", "$") else f" {k.unit}"
     delta = (
         None
         if math.isnan(diff)
-        else f"{diff:+,.1f}{unit} vs DES" + ("" if significant else " (n.s.)")
+        else f"{k.format_delta(diff)} vs DES" + ("" if significant else " (n.s.)")
     )
     column.metric(
         k.label,
@@ -288,10 +329,7 @@ def _comparison_table(rec: dict[str, dict[str, float]]) -> pd.DataFrame:
             "KPI": [k.label for k in KPIS],
             "DES": [k.format_ci(rec[k.key]["des"], rec[k.key]["des_ci"]) for k in KPIS],
             "Hybrid": [k.format_ci(rec[k.key]["hybrid"], rec[k.key]["hybrid_ci"]) for k in KPIS],
-            "Hybrid − DES": [
-                "—" if math.isnan(rec[k.key]["diff"]) else f"{rec[k.key]['diff']:+,.1f}"
-                for k in KPIS
-            ],
+            "Hybrid − DES": [k.format_delta(rec[k.key]["diff"]) for k in KPIS],
             "Significant": [bool(rec[k.key]["significant"]) for k in KPIS],
         }
     )
