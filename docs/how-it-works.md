@@ -88,11 +88,19 @@ The vehicle holds a resource for the whole of its service there, and releases it
 
 **Mechanics.** By default a repair bay and its mechanic are one resource. With a separate pool (`mechanics` in a centre file, `-M` on the command line), a vehicle that gets a bay then waits in it for a free mechanic, who stays for the whole bay time. That wait cannot be abandoned (the car is already in the bay), but it still wears the hybrid customer's mood down. With as many mechanics as bays, the pooled model reproduces the merged one exactly; a test checks it.
 
-**Closing time.** By default the day stops at the horizon and whatever is still inside is reported as *still inside*. With `--overtime`, arrivals still stop, but the staff work on until the last vehicle has left, and are paid for every minute.
+**Junior mechanics.** A pool can also have juniors (`juniors` in a centre file), paid less ($28 an hour), who can do express jobs only. An express job asks for a junior and a mechanic at once and takes whichever is free first, a junior if both are; a general job waits for a mechanic.
+
+**Waiting for parts.** A share of repairable jobs (`parts_wait_share`, 0 by default) need a part that is not in stock. The repair stops halfway, the part arrives after a lognormal wait (mean 120, sd 90 minutes), and the repair resumes. The vehicle keeps its bay throughout; a mechanic from a shared pool goes to work elsewhere and has to be found again when the part comes. So parts waits use up bays more than mechanics, which is what decides whether a centre needs more of one or the other.
+
+**Booked customers.** On top of the walk-ins, a centre can take `per_day` bookings, spread evenly between two times. Each booked customer turns up with probability 1 − no-show (90% by default), up to Normal(0, 10) minutes early or late. Having booked, they never drive past, and with `first_in_line` they are served ahead of walk-ins at every queue. Bookings come from a random stream of their own, so adding them leaves the walk-ins exactly as they were, and `--demand` scales walk-ins only. A sweep over centre files with different caps shows how many slots a centre can promise before walk-ins start to suffer.
+
+**Closing time.** By default the day stops at the horizon and whatever is still inside is reported as *still inside*. With `--overtime`, arrivals still stop, but the staff work on until the last vehicle has left, and are paid for every minute, up to 24 hours. The cap matters only when the work can never finish: with the only mechanic off sick, a car in a bay would wait for ever.
 
 ## Staff rotas
 
 A **shift** changes how many of one resource are on duty between two times. SimPy resources have a fixed capacity, so each is built at the largest size it will have all day, and the units off duty are taken by *staff requests* at a priority above every customer's. Going off duty is a request like any other: if every unit is busy, it waits for the first to finish. So a mechanic finishes the job in hand before a break, and nobody starts a new job on a desk that is about to close. Coming back on releases the request.
+
+**Absences.** With `absences.rate` above 0, each member of staff is off sick on a given day with that probability, independently. Whoever is absent is missing from every shift that day and is not paid. Bays count as staff only when each has its own mechanic. Who is off comes from a stream keyed by the seed and the resource, so both models, and every set-up in a sweep, lose the same people on the same day.
 
 Queue lengths, utilisation and the balking decision count customers only, never staff requests; utilisation is busy time over on-duty time. Wages are paid per unit-hour on duty, from the rota. An express job goes to a general bay while no express bay is staffed, judged when it reaches the bays, not when it arrives. A unit freed at the very instant a customer's patience runs out serves that customer. After closing, with overtime, the centre's own counts apply until the last vehicle leaves.
 
@@ -193,6 +201,12 @@ Over 30 days, for example, on the default centre and on the overloaded one:
 
 The two models agree closely on throughput and disagree on *how* customers are lost: the plain queue loses them at the gate, the moody one in the queue. Every paired interval here is far narrower than either model's own.
 
+**Control variates.** Much of what noise is left comes from how many vehicles happened to turn up, and the expected number is known exactly: ∫λ(t)dt, plus the bookings that show. From eight days on, every mean and interval in `compare`, `stress` and `sweep` uses the day's arrival count *C* as a control variate (Lavenberg and Welch, 1981): the KPI is regressed on *C* and read off at its known mean μ,
+
+  ȳ − b (C̄ − μ),   b = Σ(y − ȳ)(C − C̄) / Σ(C − C̄)²
+
+with the standard error of a regression prediction on *n* − 2 degrees of freedom. For KPIs driven by how busy the day was, such as revenue and wages, this narrows the interval for the same number of days. Below eight days the lost degree of freedom costs more than it saves, and the plain mean is used.
+
 ## Under pressure
 
 How much the models disagree depends on how busy the centre is. `stress()` runs both models at a list of demand levels (by default ×0.5 to ×4) over the same days at every level, and reports each KPI with its paired difference. On the default centre:
@@ -214,11 +228,15 @@ Ranking by the mean alone overstates certainty: with few days, the top few are o
 
 **Racing.** Spending every day on every set-up is wasteful when most are plainly worse. With `screen=True` (`-f`), the sweep races them, in the spirit of racing and sequential screening procedures for ranking and selection: every set-up gets three days; each is compared with the current leader by a paired t-test; the survivors' days double; and so on until the day budget is spent or one is left. Each round reuses the earlier days (same seeds), so comparisons stay paired. A round makes one comparison per survivor, often over a hundred at once, so the drops are corrected for multiple testing with Holm's step-down method: the strongest evidence faces α/m, the next α/(m − 1), and so on, stopping at the first that fails. The chance of dropping any set-up as good as the leader is then at most 5% per round, where testing each at 5% on its own would drop several a round by chance alone. On the default 135-set-up grid with 10 days, racing simulated 887 of 1,350 facility-days for profit and 1,222 for wait; on the overloaded centre, 1,055 and 813. Every time it returned the same best set-up as the full sweep and kept every one of its contenders. (Without the correction it used 40–55% of the days but kept only two of the full sweep's four contenders for profit.) The saving is largest when most of the grid is plainly worse.
 
+**OCBA.** Racing only ever stops spending on a set-up. `method="ocba"` (`--method ocba`) spends a fixed budget of facility-days (half the full sweep by default) where it does most good, by optimal computing budget allocation (Chen et al., 2000): after three days each, it hands out the budget a round at a time, giving set-up *i* a share proportional to (σᵢ / δᵢ)², where δᵢ is its gap to the leader and σᵢ the spread of its day-by-day difference from the leader. Close calls on noisy days get the most days; set-ups far behind get none beyond the first three. With common random numbers the leader is compared on paired days, so it gets as many days as the busiest rival rather than the classic formula's larger share. No set-up gets more than `-r` days.
+
 ## Which assumptions matter
 
 `sensitivity()` is one-at-a-time sensitivity analysis, drawn as a tornado diagram. Each assumption in `KNOBS` (arrival rate, the service times, patience, mood decay, the express share, prices, wages, lifetime value) is multiplied by 1 − *x* and 1 + *x* in turn, every variant replays the same days as the base case, and the effect on the chosen KPI is a paired difference with a 95% interval. Times are scaled with their spread, so their shape is kept.
 
-The answer is a ranking of where to spend measurement effort. On the default centre and profit, prices come first, then the arrival rate and wages; the arrival rate cuts both ways, since fewer customers leave the staff idle and more of them meet a full centre. Customer patience and mood decay matter far less to profit than to waits. One-at-a-time analysis misses interactions; a variance-based method (Sobol indices) would capture them at many times the cost.
+The answer is a ranking of where to spend measurement effort. On the default centre and profit, prices come first, then the arrival rate and wages; the arrival rate cuts both ways, since fewer customers leave the staff idle and more of them meet a full centre. Customer patience and mood decay matter far less to profit than to waits.
+
+**Morris screening.** One-at-a-time analysis only moves each assumption from the base case, so it misses interactions: longer repairs may matter little at today's demand and a lot at double it. `morris()` (`vssim sens --morris 10`) uses the elementary-effects method (Morris, 1991). Each of *r* paths starts at a random point of a four-level grid over the ±*x* box and moves every assumption once, in random order, by two thirds of its range; each step's change in the KPI, scaled to the full range, is one *elementary effect* of the assumption moved, measured with the others somewhere else. For each assumption it reports μ*, the mean absolute effect (how much it matters), with a 95% interval over paths; μ, the signed mean (which way it pushes); and σ, their spread. σ near zero means the effect is the same wherever the others are (wages move profit one for one); σ as large as μ* means it depends on them. It costs *r* (*k* + 1) points for *k* assumptions, a few times the tornado's 2*k* + 1, and far less than variance-based (Sobol) indices.
 
 ## Where the numbers come from
 
@@ -231,11 +249,13 @@ The defaults are assumptions, chosen to be plausible, not measurements. I search
 
 So the tool is built to take a centre's own numbers: `vssim fit` estimates the arrival profile and repair times from job cards a centre already keeps, a centre file sets the rest, and the sensitivity analysis shows which of the remaining assumptions the conclusions depend on.
 
+**Patience from data.** Patience is the hardest number to observe, because it is *censored*: a customer who gave up after 40 minutes shows their patience was 40, but one served after 40 minutes shows only that it was more than 40. Given when each customer arrived, when the front desk started on them (blank if never) and when those never seen left, `vssim fit --seen … --gave-up …` scales every personality's patience by one factor *c*, chosen by maximum likelihood over both kinds of record, as in survival analysis: each walk-out contributes the mixture density of patience at their wait, each customer served the mixture's survival function at theirs. The 95% interval for *c* is where the log-likelihood stays within χ²₁(0.95)/2 of its peak. On synthetic records with known factors of 0.5, 1 and 2 it recovers 0.49, 1.03 and 1.98, each inside its interval. The shape of the mixture (shares and spreads) is kept: one factor is what a few hundred censored waits can pin down.
+
 ## What the model leaves out
 
-- **Calibration is up to you.** The defaults are assumptions ([above](#where-the-numbers-come-from)); `vssim fit` covers arrivals and repair times, not patience.
-- **Rotas, not absences.** Shifts and breaks are scheduled; nobody calls in sick at random.
-- **One kind of mechanic.** Every mechanic can do every job; there are no skills or specialities.
+- **Calibration is up to you.** The defaults are assumptions ([above](#where-the-numbers-come-from)); `vssim fit` covers arrivals, repair times and the overall level of patience, not mood decay, prices or the shape of the personality mix.
+- **Two kinds of mechanic at most.** Mechanics do every job and juniors express jobs only; there are no finer specialities.
+- **Absences are whole days.** Someone is in for the day or off; nobody leaves sick at lunchtime.
 - **No pre-emption.** An escalated customer jumps the queue, but nobody is pulled out of service.
 - **No contagion.** One customer's mood does not affect another's.
 - **Goodwill is an expectation.** Lost customers are priced, not simulated: there are no return visits within a run, and tomorrow's arrivals do not depend on today.
@@ -243,7 +263,10 @@ So the tool is built to take a centre's own numbers: `vssim fit` estimates the a
 
 ## What the tests check
 
-`uv run poe test` runs about 130 tests ([`tests/`](../tests)) in a minute or two. Beyond the usual input checks, they test the claims made on this page:
+`uv run poe test` runs about 185 tests ([`tests/`](../tests)) in a minute or two. Beyond the usual input checks, they test the claims made on this page:
+
+- **against queueing theory**: with patience, moods and balking switched off, one stage is a textbook queue with an exact answer. One advisor with Poisson arrivals and lognormal service is M/G/1, and its mean wait must match the Pollaczek–Khinchine formula; three advisors with exponential service are M/M/3 and must match Erlang C. The simulated waits (8.48 ± 1.08 against 7.93 minutes, 2.78 ± 0.48 against 2.74) land inside their intervals, and `Scenario.expected_arrivals()` matches the integral of λ(t);
+- **on centres nobody wrote down** (property-based, with Hypothesis): random facilities, rotas, bookings, parts waits, absences, demand and overtime, each run in both models. Every arrival is accounted for exactly once, time runs forwards, nobody is served by staff who are not on duty, booked customers never drive past, a seed always gives the same day, both models see the same vehicles and lose the same staff, every centre survives a round trip through a file, the renege time solves its equation for any patience, mood and decay, and Holm's method never rejects less than Bonferroni's;
 
 - the lognormal draws have the stated means and spreads; λ_max bounds λ(t); the mean number of arrivals over 60 days matches ∫λ(t)dt within 5%; demand ×2 doubles arrivals;
 - the Lambert W renege time solves t = B·E·e^(−αt) to 1e-9; DES customers give up exactly at their patience; hybrid customers never later than under DES, and leave in a worse mood;
@@ -252,7 +275,8 @@ So the tool is built to take a centre's own numbers: `vssim fit` estimates the a
 - the t-interval matches SciPy's; the paired difference in arrivals is exactly zero; the sweep's ranking is ordered and its process pool and inline runs agree;
 - the rota is followed minute by minute, a break waits for the job in hand, a closed desk serves nobody, and wages follow hours on duty; a mechanic per bay reproduces the merged model exactly;
 - centre files round-trip exactly, keep defaults for what they leave out, and explain every mistake; the fit recovers opening hours, the hourly profile and the repair time of synthetic job cards;
-- racing finds the full sweep's best on a small grid with fewer days; sensitivity effects point the right way (higher prices, more profit); under stress both models see the same arrivals at every level, and more demand means more queueing;
+- racing finds the full sweep's best on a small grid with fewer days; OCBA keeps to its budget and finds the same winner; sensitivity effects point the right way (higher prices, more profit); Morris finds wages linear (σ = 0, μ = −0.4 × the wage bill); under stress both models see the same arrivals at every level, and more demand means more queueing;
+- a control variate removes a known driver's noise and is skipped below eight days; the patience fit recovers known factors inside its interval; bookings honour their no-show rate; parts waits follow their share and cost throughput; overtime stops when the work can never finish;
 - both example centres run, and the overloaded one reproduces the original centre's day exactly;
 - every CLI command runs and writes its files, and the dashboard renders every tab, runs a sweep and a sensitivity analysis, and applies the sweep's result.
 
@@ -262,11 +286,11 @@ So the tool is built to take a centre's own numbers: `vssim fit` estimates the a
 src/vssim/
   params.py       every assumption, as small frozen dataclasses bundled in Params; Facility; Shift
   config.py       centre files: load(), loads(), dumps()
-  fit.py          fit() a centre to visit records
+  fit.py          fit() a centre to visit records; fit_patience() to censored waits
   customers.py    Job (one vehicle's random attributes), PlainCustomer, MoodyCustomer, renege_time
   engine.py       Scenario (and its rota), the Centre's resources, the vehicle's route, simulate() → Run
   kpis.py         the KPI definitions, their units and formats, kpis(run)
-  experiment.py   replicate(), compare(), stress(), grid(), sweep() with racing, sensitivity(), interval()
+  experiment.py   replicate(), compare(), stress(), grid(), sweep() (full, racing, OCBA), sensitivity(), morris(), interval() with control variates
   charts.py       the dashboard's Plotly figures and palette
   plate.py        the printed plate (Matplotlib)
   dashboard.py    the Streamlit app
@@ -298,7 +322,10 @@ To change an assumption for one centre, use a centre file; to change a default, 
 - Lewis, P. A. W. and Shedler, G. S. (1979). Simulation of nonhomogeneous Poisson processes by thinning. *Naval Research Logistics Quarterly* 26(3), 403–413.
 - Law, A. M. (2015). *Simulation Modeling and Analysis*, 5th ed. McGraw-Hill. Replications, confidence intervals and common random numbers.
 - Corless, R. M. et al. (1996). On the Lambert W function. *Advances in Computational Mathematics* 5, 329–359.
+- Lavenberg, S. S. and Welch, P. D. (1981). A perspective on the use of control variables to increase the efficiency of Monte Carlo simulations. *Management Science* 27(3), 322–335.
+- Chen, C.-H., Lin, J., Yücesan, E. and Chick, S. E. (2000). Simulation budget allocation for further enhancing the efficiency of ordinal optimization. *Discrete Event Dynamic Systems* 10(3), 251–270.
 - Chen, C.-H. and Lee, L. H. (2011). *Stochastic Simulation Optimization: An Optimal Computing Budget Allocation*. World Scientific. Spending simulation effort on the close contenders.
+- Morris, M. D. (1991). Factorial sampling plans for preliminary computational experiments. *Technometrics* 33(2), 161–174.
 - Saltelli, A. et al. (2008). *Global Sensitivity Analysis: The Primer*. Wiley. One-at-a-time analysis and its limits.
 - Santiadi, S. (2026). Workshop Transaction Records for Motorcycle Spare-Part Recommendation Research. Mendeley Data, v1. [doi:10.17632/bwyxwynbg5.1](https://doi.org/10.17632/bwyxwynbg5.1)
 - US Bureau of Labor Statistics. Occupational Outlook Handbook: [Automotive Service Technicians and Mechanics](https://www.bls.gov/ooh/installation-maintenance-and-repair/automotive-service-technicians-and-mechanics.htm). Median pay, May 2024.

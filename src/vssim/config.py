@@ -41,6 +41,8 @@ SECTIONS: dict[str, type] = {
     "customers": p.Customers,
     "money": p.Money,
     "goodwill": p.Goodwill,
+    "bookings": p.Bookings,
+    "absences": p.Absences,
 }
 
 HEADER = """\
@@ -229,8 +231,9 @@ def dumps(scenario: Scenario) -> str:
             f"to = {_value(float(shift.end))}",
             f"count = {shift.count}",
         ]
-    for name in SECTIONS:
+    for name, cls in SECTIONS.items():
         section = getattr(scenario.params, name)
+        default = cls()
         lines += ["", f"[{name}]"]
         for fld in fields(section):
             if fld.name == "personalities":
@@ -238,8 +241,8 @@ def dumps(scenario: Scenario) -> str:
             value = getattr(section, fld.name)
             if fld.name == "rush":
                 value = tuple(tuple(float(x) for x in w) for w in value)
-            elif isinstance(value, int) and not isinstance(value, bool):
-                value = float(value)
+            elif isinstance(getattr(default, fld.name), float):
+                value = float(value)  # 3 is read back as 3, a float field written as 3.0
             lines.append(f"{fld.name} = {_value(value)}")
         if name == "customers":
             for q in section.personalities:

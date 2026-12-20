@@ -61,6 +61,7 @@ Nine commands. Each has `-h` for its options.
 | `-g` | `--general` | 5 | general repair bays |
 | `-e` | `--express` | 1 | express bays for small jobs; `0` sends small jobs to general bays |
 | `-M` | `--mechanics` | 0 | a pool of mechanics shared by every bay; `0` means one per bay |
+| `-J` | `--juniors` | 0 | junior mechanics for express jobs only, beside a pool set with `-M` |
 | `-H` | `--hours` | 10 | hours the doors are open |
 | `-d` | `--demand` | 1 | multiplies the arrival rate at every hour; `1.2` is a day 20% busier |
 | `-o` | `--overtime` | off | after closing, keep working until everyone inside has left (and pay for it) |
@@ -120,6 +121,7 @@ See [under pressure](#under-pressure).
 ```bash
 uv run vssim sweep                          # 135 set-ups, best profit first
 uv run vssim sweep -r 20 -f                 # up to 20 days each, racing out clear losers
+uv run vssim sweep -r 20 --method ocba      # half the days, spent on the close calls
 uv run vssim sweep -g 6-10 -e 0,2 -b wait   # your own ranges; least queueing first
 uv run vssim sweep -g 8 -M 4-8              # how many mechanics for eight bays?
 ```
@@ -128,10 +130,13 @@ uv run vssim sweep -g 8 -M 4-8              # how many mechanics for eight bays?
 | --- | --- | --- | --- |
 | `-a -i -g -e` | | `1-3`, `1-3`, `4-8`, `0-2` | counts to try: `1,2,3`, `1-3` or a mix like `1,4-6` |
 | `-M` | `--mechanics` | one per bay | pool sizes to try |
+| `-J` | `--juniors` | 0 | junior counts to try, beside `-M` |
 | `-b` | `--best` | `profit` | what best means: `profit`, `value`, `wait` or `completion` |
 | `-m` | `--model` | `hybrid` | which model to rank with |
 | `-r` | `--reps` | 5 | days per set-up |
-| `-f` | `--fast` | off | race: drop set-ups already clearly worse than the leader |
+| `-f` | `--fast` | off | race: drop set-ups already clearly worse than the leader (`--method race`) |
+| | `--method` | `full` | `full`, `race` or `ocba`: how the days are spent ([below](#find-a-better-set-up)) |
+| | `--budget DAYS` | half the full sweep | facility-days in all, for `--method ocba` |
 | `-j` | `--jobs` | every core | processes to spread the work over |
 | `-n` | `--top` | 10 | rows to print |
 | | `--save DIR` | | write every result as `sweep.csv` |
@@ -141,9 +146,10 @@ uv run vssim sweep -g 8 -M 4-8              # how many mechanics for eight bays?
 ```bash
 uv run vssim sens                 # what moves profit, each assumption ±20%
 uv run vssim sens -k wait -x 0.3  # what moves queueing, each ±30%
+uv run vssim sens --morris 10 -r 5  # every assumption moving at once: interactions too
 ```
 
-`-k` is `profit`, `value`, `wait` or `completion`; `-r` days per variant (10); `--save DIR` writes `sensitivity.csv`. See [what matters](#what-matters).
+`-k` is `profit`, `value`, `wait` or `completion`; `-r` days per variant (10); `--morris PATHS` screens with that many Morris paths instead; `--save DIR` writes `sensitivity.csv` (or `morris.csv`). See [what matters](#what-matters).
 
 ### `vssim config` and `vssim fit`
 
@@ -152,6 +158,7 @@ uv run vssim config centre.toml            # the built-in centre, as a file
 uv run vssim config big.toml -g 8 -M 6     # with changes
 uv run vssim day -c examples/overloaded.toml   # one of the examples
 uv run vssim fit visits.csv -o centre.toml --started work_start --finished work_end
+uv run vssim fit visits.csv -o centre.toml --seen desk_start --gave-up left_at
 ```
 
 See [your own centre](#your-own-centre). `vssim config` with no path prints to the terminal. In Windows PowerShell 5, give a path rather than redirecting with `>`, which saves the file as UTF-16.
@@ -214,7 +221,30 @@ A typo is an error, never silently ignored. Two examples come with the project: 
 
 **Shifts and breaks.** A shift sets how many of one resource are on duty for part of the day: `advisors`, `inspection_bays`, `general_bays`, `express_bays` or `mechanics`. Outside its window the centre's own count applies. Someone going off duty finishes the job in hand first, so a break that starts while every mechanic is mid-repair begins only as each repair ends. Wages are paid for hours on duty. With overtime, the centre's own crew stays after closing.
 
-**Mechanics.** By default each repair bay has its own mechanic, and the two act as one. Set `mechanics` (or `-M`) to make them a separate pool: a vehicle then takes a bay and waits in it for a free mechanic. More bays than mechanics lets vehicles be booked into bays while the work queues. The bays themselves can cost money too: `bay_per_hour` in `[money]`.
+**Mechanics.** By default each repair bay has its own mechanic, and the two act as one. Set `mechanics` (or `-M`) to make them a separate pool: a vehicle then takes a bay and waits in it for a free mechanic. More bays than mechanics lets vehicles be booked into bays while the work queues. The bays themselves can cost money too: `bay_per_hour` in `[money]`. A pool can also have `juniors` (in `[centre]`, or `-J`): cheaper (`wage_junior`, $28 an hour) and able to do express jobs only. An express job takes a junior or a mechanic, whichever is free first.
+
+**Bookings, parts and absences.** These are off by default and set in a centre file:
+
+```toml
+[bookings]
+per_day = 8            # slots spread evenly from `first` to `last` hours after opening
+first = 0
+last = 7
+no_show = 0.1          # one booking in ten never turns up
+spread = 10            # minutes early or late, standard deviation
+first_in_line = true   # booked customers are served ahead of walk-ins
+
+[jobs]
+parts_wait_share = 0.15   # jobs that wait for a part; they keep the bay meanwhile
+
+[times]
+parts_wait = { mean = 120, std = 90 }
+
+[absences]
+rate = 0.05            # each person is off sick on a given day with this chance
+```
+
+Booked customers never drive past a queue, and `--demand` scales walk-ins only. A sweep over a few centre files with different `per_day` shows how many slots you can promise before walk-ins start giving up. While a part is on its way, the vehicle keeps its bay but a pooled mechanic works elsewhere, so parts waits call for more bays rather than more mechanics. With absences, both models and every set-up in a sweep lose the same people on the same day; whoever is off is not paid.
 
 **Fitting to your records.** `vssim fit` reads a CSV with one row per visit and estimates, from the arrival times, the opening hours and the arrival rate hour by hour; given when work started and finished, it also fits the general repair time. It writes a centre file with everything else unchanged:
 
@@ -222,7 +252,9 @@ A typo is an error, never silently ignored. Two examples come with the project: 
 uv run vssim fit visits.csv -o centre.toml --arrived checked_in --started work_start --finished work_end
 ```
 
-Any date-time format pandas can read works. Repairs longer than a day are dropped as vehicles left overnight. The fit needs at least 20 visits, and a few weeks of data give a steady hourly profile. Patience and walk-outs are rarely recorded, so they keep their assumed values: [what matters](#what-matters) shows whether your conclusions depend on them.
+Any date-time format pandas can read works. Repairs longer than a day are dropped as vehicles left overnight. The fit needs at least 20 visits, and a few weeks of data give a steady hourly profile.
+
+**Fitting patience.** If you also record when the front desk started on each vehicle (blank if it never did) and when customers who were never seen left, `--seen` and `--gave-up` fit patience too. Customers who were served still count: their wait shows their patience was at least that long. The fit scales every personality's patience by one factor and prints it with a 95% interval; it needs at least five customers who gave up, and a few dozen make the interval useful. Without these columns patience keeps its assumed value: [what matters](#what-matters) shows whether your conclusions depend on it.
 
 ---
 
@@ -318,6 +350,10 @@ If the best set-up sits at the edge of a range (for example the most general bay
 
 **Racing** (`-f`, on by default in the dashboard). A large grid is mostly set-ups that are plainly worse. Racing gives every set-up three days, drops those already significantly worse than the leader, then doubles the days for the rest, until `-r` days or one set-up is left. Each round's drops are corrected for making many comparisons at once (Holm's method), so a set-up as good as the leader is rarely dropped. On the default 135-set-up grid with `-r 10` it simulates 66–91% of the facility-days, finds the same best and keeps the same contenders as the full sweep. A set-up raced out early keeps its shorter record (the `days` column) and is never a contender.
 
+**OCBA** (`--method ocba`). Racing only stops spending on losers. OCBA gives every set-up three days, then spends a fixed budget (`--budget`, half the full sweep by default) a round at a time on the set-ups whose comparison with the leader is closest and noisiest, never more than `-r` days to one. Use it when the grid has a handful of close contenders and you want the most certainty about them for the days you can afford.
+
+Means and intervals over eight days or more are adjusted for how many vehicles happened to arrive each day (a *control variate*): a quiet day's low revenue is not held against a set-up. It narrows the intervals for nothing.
+
 ---
 
 ## What matters
@@ -336,6 +372,8 @@ Every number in the model is an assumption, so the useful question is which ones
 | Customer lifetime value | the goodwill figures (only for `-k value`) |
 
 The longest bars are the numbers worth measuring at your own centre. The analysis moves one assumption at a time, so effects that only appear together are not captured.
+
+**Interactions.** `vssim sens --morris 10` moves every assumption at once along ten random paths and reports, for each, its typical *size* of effect (μ*), its *direction* (μ) and its *spread* (σ). A spread near zero means the effect is the same however the others are set; a spread as big as the size means it depends on them, so measure that assumption together with the ones it interacts with. It costs about as many points as five tornados; `-r 5` days per point is usually enough.
 
 ---
 

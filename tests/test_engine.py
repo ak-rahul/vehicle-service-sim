@@ -224,3 +224,21 @@ def test_personality_shares_need_not_sum_to_one_exactly() -> None:
     people = tuple(replace(q, share=third) for q in D.customers.personalities)
     params = replace(D, customers=replace(D.customers, personalities=people))
     Job.draw(1, 0, params)
+
+
+def test_overtime_stops_when_the_work_can_never_finish() -> None:
+    """With the only mechanic off sick, cars in the bays wait for ever. Overtime
+    used to wait for them too, sampling the queues every minute until memory ran out."""
+    from dataclasses import replace
+
+    from vssim.engine import OVERTIME_LIMIT
+
+    facility = p.Facility(
+        advisors=3, inspection_bays=3, general_bays=4, express_bays=1, mechanics=1, juniors=0
+    )
+    scenario = Scenario(facility, overtime=True, params=replace(D, absences=p.Absences(0.5)))
+    run = simulate("hybrid", scenario, seed=2)
+    assert run.absent.get("mechanics") == 1
+    assert run.overtime == OVERTIME_LIMIT
+    assert (run.visits["outcome"] == "in_system").any()
+    assert len(run.trace) <= scenario.horizon + OVERTIME_LIMIT + 1

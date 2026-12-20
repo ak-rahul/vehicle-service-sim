@@ -27,15 +27,29 @@ from vssim import params as p
 
 STREAM_ARRIVALS = 0
 STREAM_JOBS = 1
+STREAM_BOOKINGS = 2
+STREAM_BOOKED_JOBS = 3
+STREAM_STAFF = 4
 
 
 def arrival_stream(seed: int) -> np.random.Generator:
     return np.random.default_rng((seed, STREAM_ARRIVALS, 0))
 
 
-def job_stream(seed: int, vid: int) -> np.random.Generator:
+def job_stream(seed: int, vid: int, booked: bool = False) -> np.random.Generator:
     # Every key has the same length, so no two streams can alias.
-    return np.random.default_rng((seed, STREAM_JOBS, vid))
+    return np.random.default_rng((seed, STREAM_BOOKED_JOBS if booked else STREAM_JOBS, vid))
+
+
+def booking_stream(seed: int) -> np.random.Generator:
+    """Who of the booked customers shows up, and how early or late."""
+    return np.random.default_rng((seed, STREAM_BOOKINGS, 0))
+
+
+def staff_stream(seed: int, resource: int) -> np.random.Generator:
+    """Who of one resource's staff is off sick. Person k draws the k-th number,
+    so a centre with one more person on the books keeps everyone else's luck."""
+    return np.random.default_rng((seed, STREAM_STAFF, resource))
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,11 +74,18 @@ class Job:
 
     price: float
     """What the centre bills once the repair is done (nothing if it cannot be)."""
+    booked: bool = False
+    parts_delay: float = 0.0
+    """Minutes the job waits in its bay for a part not in stock (0: none needed)."""
 
     @classmethod
-    def draw(cls, vid: int, seed: int, params: p.Params = p.DEFAULT) -> Job:
-        """Draw every random attribute of vehicle ``vid``, always in the same order."""
-        rng = job_stream(seed, vid)
+    def draw(cls, vid: int, seed: int, params: p.Params = p.DEFAULT, booked: bool = False) -> Job:
+        """Draw every random attribute of vehicle ``vid``, always in the same order.
+
+        Booked and walk-in vehicles are numbered separately, each from a stream
+        of its own.
+        """
+        rng = job_stream(seed, vid, booked)
         c, t, money = params.customers, params.times, params.money
         shares = np.asarray(c.shares, dtype=float)
         # Customers accepts shares within 1e-6 of one; numpy wants them exact.
@@ -82,6 +103,9 @@ class Job:
         repair = (t.repair_express if express else t.repair_general).draw(rng)
         check = p.jitter(rng, t.final_check, t.noise)
         paperwork = p.jitter(rng, t.paperwork, t.noise)
+        # Drawn last, so turning parts waits on leaves every earlier draw alone.
+        needs_part = bool(rng.random() < params.jobs.parts_wait_share)
+        part_wait = t.parts_wait.draw(rng)
         bay = drive + clarify + (order + parts + repair + check if repairable else 0.0)
         if not repairable:
             price = 0.0
@@ -106,15 +130,31 @@ class Job:
             check=check,
             paperwork=paperwork,
             price=price,
+            booked=booked,
+            parts_delay=part_wait if needs_part and repairable else 0.0,
         )
 
     @property
     def bay_time(self) -> float:
-        """Minutes the job occupies a bay: the whole repair, or just the triage if it fails."""
+        """Minutes of work in the bay: the whole repair, or just the triage if it fails.
+
+        Waiting for a part is not work, is not billed, and is not counted here.
+        """
         triage = self.drive + self.clarify
         if not self.repairable:
             return triage
         return triage + self.order + self.parts + self.repair + self.check
+
+    @property
+    def before_parts(self) -> float:
+        """Work up to ordering the parts: driving in, triage and, if it can be done, the order."""
+        triage = self.drive + self.clarify
+        return triage + self.order if self.repairable else triage
+
+    @property
+    def after_parts(self) -> float:
+        """Work once the parts are to hand: fetching them, the repair and the final check."""
+        return self.parts + self.repair + self.check if self.repairable else 0.0
 
 
 class Customer(Protocol):
@@ -143,11 +183,15 @@ class Customer(Protocol):
 class PlainCustomer:
     """Pure DES: patience is a fixed timeout, the same at every stage."""
 
-    __slots__ = ("job", "rules")
+    __slots__ = ("ahead", "job", "rules")
 
-    def __init__(self, job: Job, rules: p.Customers = p.DEFAULT.customers) -> None:
+    def __init__(
+        self, job: Job, rules: p.Customers = p.DEFAULT.customers, ahead: bool = False
+    ) -> None:
         self.job = job
         self.rules = rules
+        self.ahead = ahead
+        """Served before customers without it: a booking that comes first in line."""
 
     @property
     def mood(self) -> float | None:
@@ -157,7 +201,7 @@ class PlainCustomer:
         return visible_queue >= self.job.personality.balk_at
 
     def priority(self) -> int:
-        return 1
+        return 0 if self.ahead else 1
 
     def gives_up_after(self) -> float:
         return max(self.rules.patience_floor, self.job.patience)
@@ -184,11 +228,14 @@ class MoodyCustomer:
     so the departure is scheduled exactly, with no polling.
     """
 
-    __slots__ = ("_mood", "job", "rules")
+    __slots__ = ("_mood", "ahead", "job", "rules")
 
-    def __init__(self, job: Job, rules: p.Customers = p.DEFAULT.customers) -> None:
+    def __init__(
+        self, job: Job, rules: p.Customers = p.DEFAULT.customers, ahead: bool = False
+    ) -> None:
         self.job = job
         self.rules = rules
+        self.ahead = ahead
         self._mood = job.mood
 
     @property
@@ -203,7 +250,7 @@ class MoodyCustomer:
 
     def priority(self) -> int:
         escalates = self.job.personality.escalates and self._mood < self.rules.escalate_below
-        return 0 if escalates else 1
+        return 0 if escalates or self.ahead else 1
 
     def gives_up_after(self) -> float:
         return max(
@@ -220,4 +267,7 @@ def renege_time(patience: float, mood: float, decay: float) -> float:
     budget = patience * mood
     if decay <= 0.0:
         return budget
-    return float(lambertw(decay * budget).real) / decay
+    x = decay * budget
+    if x < 1e-6:  # W(x)/decay loses every digit as decay → 0; W(x) = x − x² + 1.5x³ − …
+        return budget * (1.0 - x + 1.5 * x * x)
+    return float(lambertw(x).real) / decay

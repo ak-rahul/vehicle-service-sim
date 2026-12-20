@@ -25,7 +25,14 @@ HORIZON: Final = 600.0
 
 SEED: Final = 42
 
-RESOURCES: Final = ("advisors", "inspection_bays", "general_bays", "express_bays", "mechanics")
+RESOURCES: Final = (
+    "advisors",
+    "inspection_bays",
+    "general_bays",
+    "express_bays",
+    "mechanics",
+    "juniors",
+)
 """What a :class:`Facility` counts, and what a :class:`Shift` can change."""
 
 
@@ -54,6 +61,9 @@ class Facility:
     mechanics: int | None = None
     """Mechanics shared by every repair bay. ``None``: one per bay, so bay and
     mechanic act as one resource."""
+    juniors: int = 0
+    """Junior mechanics, who can do express jobs only. They join the shared pool,
+    so they need one: an express job takes whichever kind is free first."""
 
     def __post_init__(self) -> None:
         for name in ("advisors", "inspection_bays", "general_bays"):
@@ -61,6 +71,12 @@ class Facility:
         _whole("express_bays", self.express_bays, 0)
         if self.mechanics is not None:
             _whole("mechanics", self.mechanics, 1)
+        _whole("juniors", self.juniors, 0)
+        if self.juniors and self.mechanics is None:
+            raise ValueError(
+                "junior mechanics need a shared pool of mechanics to work beside; "
+                "give mechanics a count as well"
+            )
 
     @property
     def bays(self) -> int:
@@ -68,8 +84,8 @@ class Facility:
 
     @property
     def crew(self) -> int:
-        """Mechanics on the books: the shared pool, or one per bay."""
-        return self.bays if self.mechanics is None else self.mechanics
+        """Mechanics on the books: the shared pool and its juniors, or one per bay."""
+        return self.bays if self.mechanics is None else self.mechanics + self.juniors
 
     @property
     def staff(self) -> int:
@@ -92,7 +108,15 @@ class Facility:
         )
         if self.mechanics is not None:
             text += f" · {self.mechanics} mechanic" + ("" if self.mechanics == 1 else "s")
+        if self.juniors:
+            text += f" · {self.juniors} junior" + ("" if self.juniors == 1 else "s")
         return text
+
+    def staffed(self, resource: str) -> bool:
+        """Is each unit of ``resource`` a person? Bays are, only when each has its own mechanic."""
+        if resource in ("general_bays", "express_bays"):
+            return self.mechanics is None
+        return resource in RESOURCES
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,6 +254,8 @@ class Times:
     paperwork: float = 5.0
     noise: float = 0.10
     """Coefficient of variation of the short fixed tasks above."""
+    parts_wait: LogNormal = LogNormal(120.0, 90.0)
+    """How long a part not in stock takes to arrive (see ``jobs.parts_wait_share``)."""
 
     def __post_init__(self) -> None:
         for name in (
@@ -250,10 +276,15 @@ class Jobs:
     """Share of jobs small enough for an express bay."""
     repairable_share: float = 0.95
     """Share of jobs the centre can do (the rest lack parts or tooling)."""
+    parts_wait_share: float = 0.0
+    """Share of repairable jobs that need a part not in stock. The vehicle keeps
+    its bay while the part comes, but a mechanic from a shared pool is free to
+    work elsewhere."""
 
     def __post_init__(self) -> None:
         _number("jobs.express_share", self.express_share, high=1.0)
         _number("jobs.repairable_share", self.repairable_share, high=1.0)
+        _number("jobs.parts_wait_share", self.parts_wait_share, high=1.0)
 
 
 # ─── Customers ─────────────────────────────────────────────────────────────────
@@ -345,6 +376,7 @@ class Money:
     wage_advisor: float = 25.0
     wage_inspector: float = 30.0
     wage_mechanic: float = 40.0
+    wage_junior: float = 28.0
     """Hourly wages, paid for every hour on duty, busy or idle."""
     price_general_base: float = 50.0
     price_general_hourly: float = 110.0
@@ -365,6 +397,8 @@ class Money:
             return self.wage_advisor
         if resource == "inspection_bays":
             return self.wage_inspector
+        if resource == "juniors":
+            return self.wage_junior
         if resource == "mechanics" or facility.mechanics is None:
             return self.wage_mechanic
         return 0.0
@@ -392,6 +426,64 @@ class Goodwill:
             _number(f"goodwill.{name}", getattr(self, name), high=1.0)
 
 
+# ─── Bookings and absences ─────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class Bookings:
+    """Customers who booked ahead, on top of the walk-ins.
+
+    ``per_day`` slots are spread evenly from hour ``first`` to hour ``last``
+    after opening. Each booked customer turns up with probability
+    ``1 − no_show``, early or late by Normal(0, ``spread``) minutes. Having
+    booked, they never drive past a long queue, and with ``first_in_line``
+    they are served ahead of walk-ins. Demand scales walk-ins only.
+    """
+
+    per_day: int = 0
+    first: float = 0.0
+    last: float = 7.0
+    no_show: float = 0.10
+    spread: float = 10.0
+    first_in_line: bool = True
+
+    def __post_init__(self) -> None:
+        _whole("bookings.per_day", self.per_day, 0)
+        _number("bookings.first", self.first, high=24.0)
+        _number("bookings.last", self.last, high=24.0)
+        if self.last < self.first:
+            raise ValueError(
+                f"bookings must end no earlier than they start, got {self.first:g}–{self.last:g} h"
+            )
+        _number("bookings.no_show", self.no_show, high=1.0)
+        _number("bookings.spread", self.spread, high=240.0)
+        if not isinstance(self.first_in_line, bool):
+            raise ValueError("bookings.first_in_line must be true or false")
+
+    def slots(self, horizon: float) -> list[float]:
+        """The booked times, in minutes after opening, that fall before closing."""
+        if self.per_day == 0:
+            return []
+        if self.per_day == 1:
+            hours = [self.first]
+        else:
+            step = (self.last - self.first) / (self.per_day - 1)
+            hours = [self.first + k * step for k in range(self.per_day)]
+        return [60.0 * h for h in hours if 60.0 * h < horizon]
+
+
+@dataclass(frozen=True, slots=True)
+class Absences:
+    """Unplanned absence: each member of staff is off sick on a given day with
+    probability ``rate``, independently. Whoever is absent is missing from every
+    shift that day and is not paid."""
+
+    rate: float = 0.0
+
+    def __post_init__(self) -> None:
+        _number("absences.rate", self.rate, high=1.0)
+
+
 # ─── Everything ────────────────────────────────────────────────────────────────
 
 
@@ -405,6 +497,8 @@ class Params:
     customers: Customers = field(default_factory=Customers)
     money: Money = field(default_factory=Money)
     goodwill: Goodwill = field(default_factory=Goodwill)
+    bookings: Bookings = field(default_factory=Bookings)
+    absences: Absences = field(default_factory=Absences)
 
 
 DEFAULT: Final = Params()

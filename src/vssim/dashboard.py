@@ -67,7 +67,14 @@ CSS = """
 </style>
 """
 
-FACILITY_KEYS = ("advisors", "inspection_bays", "general_bays", "express_bays", "mechanics")
+FACILITY_KEYS = (
+    "advisors",
+    "inspection_bays",
+    "general_bays",
+    "express_bays",
+    "mechanics",
+    "juniors",
+)
 # The range of each sidebar widget. A loaded centre file is held to them.
 LIMITS: dict[str, tuple[float, float]] = {
     "advisors": (1, 12),
@@ -75,6 +82,7 @@ LIMITS: dict[str, tuple[float, float]] = {
     "general_bays": (1, 30),
     "express_bays": (0, 12),
     "mechanics": (0, 40),
+    "juniors": (0, 12),
     "hours": (2, 24),
     "demand": (0.25, 3.0),
 }
@@ -217,12 +225,19 @@ def _sidebar() -> tuple[Scenario, int, int]:
             key="express_bays",
             help="Bays for small jobs. With none, small jobs queue for a general bay.",
         )
-        left, _ = st.columns(2)
+        left, right = st.columns(2)
         left.number_input(
             "Mechanics",
             *_ints("mechanics"),
             key="mechanics",
             help="A pool shared by every bay. 0: one mechanic per bay, bay and mechanic act as one.",
+        )
+        right.number_input(
+            "Juniors",
+            *_ints("juniors"),
+            key="juniors",
+            disabled=not st.session_state["mechanics"],
+            help="Junior mechanics, for express jobs only, beside a pool of mechanics.",
         )
 
         st.markdown("### The day")
@@ -285,7 +300,10 @@ def _sidebar() -> tuple[Scenario, int, int]:
             )
         )
 
-    facility = facility_of({k: int(st.session_state[k]) for k in FACILITY_KEYS})
+    counts: dict[str, float] = {k: int(st.session_state[k]) for k in FACILITY_KEYS}
+    if not counts["mechanics"]:
+        counts["juniors"] = 0  # juniors work beside a pool; with none they are not there
+    facility = facility_of(counts)
     scenario = Scenario(facility, hours * 60.0, demand, overtime, params=st.session_state["params"])
     try:
         scenario = replace(scenario, shifts=_shifts(rows))
@@ -373,7 +391,8 @@ def _search(scenario: Scenario, seed: int) -> None:
         pools = None if mech == (0, 0) else range(max(1, mech[0]), max(1, mech[1]) + 1)
         try:
             a, i, g, e = (range(lo, hi + 1) for lo, hi in (adv, insp, gen, exp))
-            candidates = grid(a, i, g, e, pools)
+            juniors = (scenario.facility.juniors,) if pools else (0,)
+            candidates = grid(a, i, g, e, pools, juniors)
             bar = st.progress(0.0, f"Searching {len(candidates)} facilities…")
 
             def tick(done: int, total: int) -> None:

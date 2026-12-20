@@ -17,7 +17,8 @@ Conventions
 * Utilisation is the share of on-duty resource-minutes in use (snapshots once a
   minute). NaN for a resource the centre does not have.
 * Revenue is booked when a repair finishes. Wages are paid for every hour on
-  duty, including any overtime; bays cost ``bay_per_hour`` while open.
+  duty, including any overtime, but not to staff off sick; bays cost
+  ``bay_per_hour`` while open.
   ``net_profit = revenue − wages − bay_costs``.
 * ``goodwill`` is the expected future margin lost to customers who walked out or
   waited long (:class:`~vssim.params.Goodwill`). It is reported beside profit;
@@ -92,6 +93,8 @@ KPIS: tuple[Kpi, ...] = (
     Kpi("balked", "Balked", "", "lower"),
     Kpi("reneged", "Reneged", "", "lower"),
     Kpi("in_system", "Still inside at close", "", "neither"),
+    Kpi("booked", "Booked arrivals", "", "neither"),
+    Kpi("absent", "Staff off sick", "", "lower"),
     Kpi("repaired", "Repaired", "", "higher"),
     Kpi("unrepairable", "Turned away at triage", "", "neither"),
     Kpi("completion_rate", "Completion rate", "%", "higher"),
@@ -110,6 +113,7 @@ KPIS: tuple[Kpi, ...] = (
     Kpi("util_general", "General bays busy", "%", "neither"),
     Kpi("util_express", "Express bays busy", "%", "neither"),
     Kpi("util_mechanic", "Mechanics busy", "%", "neither"),
+    Kpi("util_junior", "Junior mechanics busy", "%", "neither"),
     Kpi("overtime", "Overtime", "min", "lower"),
     Kpi("revenue", "Revenue", "$", "higher"),
     Kpi("wages", "Wages", "$", "lower"),
@@ -144,7 +148,9 @@ def kpis(run: Run) -> dict[str, float]:
     revenue = float(v["revenue"].sum())
     scenario, params = run.scenario, run.params
     wages = sum(
-        scenario.staffed_minutes(r, run.closed_at) / 60.0 * params.money.wage(r, run.facility)
+        scenario.staffed_minutes(r, run.closed_at, run.absent.get(r, 0))
+        / 60.0
+        * params.money.wage(r, run.facility)
         for r in p.RESOURCES
     )
     bays = scenario.capacity("general_bays") + scenario.capacity("express_bays")
@@ -167,6 +173,9 @@ def kpis(run: Run) -> dict[str, float]:
     return {
         "arrivals": float(arrivals),
         **{k: float(n) for k, n in counts.items()},
+        # NaN, not 0, when the centre takes no bookings or nobody is ever off sick
+        "booked": float(v["booked"].sum()) if params.bookings.per_day else math.nan,
+        "absent": float(sum(run.absent.values())) if params.absences.rate else math.nan,
         "repaired": float(v["repaired"].sum()),
         "unrepairable": float(((~v["repairable"]) & v["wait_bay"].notna()).sum()),
         "completion_rate": rate(counts["completed"]),
@@ -185,6 +194,7 @@ def kpis(run: Run) -> dict[str, float]:
         "util_general": utilisation("General"),
         "util_express": utilisation("Express"),
         "util_mechanic": utilisation("Mechanic"),
+        "util_junior": utilisation("Junior"),
         "overtime": run.overtime,
         "revenue": revenue,
         "wages": wages,

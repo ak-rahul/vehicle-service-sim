@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+### The model
+
+- **Bookings.** A centre can take booked customers on top of walk-ins (`[bookings]`): slots spread over the day, a no-show rate, arrivals early or late, served ahead of walk-ins if wanted. Booked customers never drive past.
+- **Waiting for parts.** A share of jobs stop halfway for a part (`jobs.parts_wait_share`, `times.parts_wait`). The vehicle keeps its bay; a pooled mechanic works elsewhere meanwhile.
+- **Absences.** Each member of staff can be off sick for the day (`[absences] rate`), the same people in both models and every set-up. Whoever is off is not paid.
+- **Junior mechanics.** A pool can have juniors (`juniors`, `-J`) who do express jobs only, for less pay. An express job takes whichever kind is free first.
+- Overtime stops after 24 hours. Without the cap, a day whose only mechanic was off sick never ended, and its trace grew until memory ran out.
+
+### Statistics
+
+- **Control variates.** From eight days on, every mean and interval is adjusted for the day's arrival count, whose expected value is known exactly. Intervals narrow for the same days.
+- **OCBA** (`vssim sweep --method ocba`, `--budget`): a fixed budget of facility-days, spent on the close and noisy comparisons with the leader.
+- **Morris screening** (`vssim sens --morris N`): elementary effects with every assumption moving at once, so interactions show up as spread.
+- **Patience from data** (`vssim fit --seen … --gave-up …`): one patience factor, fitted by maximum likelihood to waits that ended in giving up or in being served, with a profile-likelihood interval.
+
+### Tests
+
+- Queueing theory: an M/G/1 desk against Pollaczek–Khinchine, an M/M/3 desk against Erlang C, expected arrivals against the integral of the rate.
+- Property-based tests (Hypothesis) on random centres: every arrival accounted for once, nobody served by absent staff, a seed is always the same day, files round-trip.
+- The renege time is now right for a vanishingly small mood decay (such as 5e-324), where it returned nonsense.
+- `vssim` options no longer drop a centre file's juniors.
+
 ## 1.0.0 (2026-12-20)
 
 A rewrite. What was wrong with the previous version, and why each change was made, is in [docs/audit.md](docs/audit.md).

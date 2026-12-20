@@ -10,7 +10,14 @@ module estimates:
 * **the arrival profile**: mean arrivals per hour of the day, over the days in
   the data, as a base rate and a multiple for every hour that differs from it;
 * **general repair time**: a lognormal with the mean and spread of
-  ``finished − started``, when both columns are given.
+  ``finished − started``, when both columns are given;
+* **patience**: how long customers will queue at the front desk, from when
+  each was seen (``seen``) or, for those who gave up, when they left
+  (``gave_up``). A served customer's wait is a lower bound on their patience,
+  not a measurement of it: the data are *right-censored*. Dropping those rows,
+  or treating their waits as patience, would both bias the answer low. The
+  fit is maximum likelihood over both kinds of row, with the personalities'
+  mixture of patience scaled by one factor, so their relative patience is kept.
 
 Everything else keeps its current value. The result is a scenario, written out
 as a centre file by :func:`vssim.config.dumps`.
@@ -18,10 +25,12 @@ as a centre file by :func:`vssim.config.dumps`.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
+from scipy import optimize, stats
 
 from vssim import params as p
 from vssim.engine import Scenario
@@ -43,6 +52,8 @@ class Fit:
     """Hour of the day the centre opens (0–23)."""
     repairs: int
     """Rows with a usable repair time (0 if none were given)."""
+    patience: Patience | None = None
+    """The patience fit, if the columns for it were given."""
 
     def summary(self) -> str:
         a = self.scenario.params.arrivals
@@ -55,7 +66,97 @@ class Fit:
         if self.repairs:
             r = self.scenario.params.times.repair_general
             lines.append(f"{self.repairs} repairs: {r.mean:.1f} ± {r.std:.1f} min")
+        if self.patience is not None:
+            lines.append(self.patience.summary())
         return "\n".join(lines)
+
+
+@dataclass(frozen=True, slots=True)
+class Patience:
+    """Patience fitted to waits at the front desk, some of them cut short by service."""
+
+    factor: float
+    """What every personality's patience was multiplied by."""
+    low: float
+    high: float
+    """95 % interval for the factor, from the profile likelihood."""
+    gave_up: int
+    served: int
+    mean: float
+    """Mean patience of the fitted mixture, minutes."""
+
+    def summary(self) -> str:
+        return (
+            f"{self.gave_up + self.served} front-desk waits, {self.gave_up} of them given up: "
+            f"patience ×{self.factor:.2f} (95% {self.low:.2f}–{self.high:.2f}), "
+            f"{self.mean:.0f} min on average"
+        )
+
+
+def _log_likelihood(
+    log_factor: float, gave_up: np.ndarray, served: np.ndarray, customers: p.Customers
+) -> float:
+    """Log-likelihood of the waits when every patience is scaled by exp(log_factor)."""
+    density = np.zeros_like(gave_up)
+    survival = np.zeros_like(served)
+    for q in customers.personalities:
+        shape, scale = q.patience.sigma, math.exp(q.patience.mu + log_factor)
+        if shape == 0.0:  # no spread: everyone of this kind leaves at exactly one time
+            density += q.share * np.isclose(gave_up, scale)
+            survival += q.share * (served < scale)
+            continue
+        density += q.share * stats.lognorm.pdf(gave_up, shape, scale=scale)
+        survival += q.share * stats.lognorm.sf(served, shape, scale=scale)
+    with np.errstate(divide="ignore"):
+        return float(np.log(density).sum() + np.log(survival).sum())
+
+
+def fit_patience(
+    gave_up: np.ndarray | pd.Series, served: np.ndarray | pd.Series, customers: p.Customers
+) -> tuple[p.Customers, Patience]:
+    """Scale the customers' patience to waits that ended in giving up or in being served.
+
+    ``gave_up``: minutes each customer who gave up had waited (their patience).
+    ``served``: minutes each customer who was served had waited (less than
+    their patience). Returns the customers with every personality's patience
+    multiplied by the maximum-likelihood factor, and the fit.
+    """
+    left = np.asarray(gave_up, dtype=float)
+    stayed = np.asarray(served, dtype=float)
+    left, stayed = left[np.isfinite(left) & (left > 0)], stayed[np.isfinite(stayed) & (stayed >= 0)]
+    if len(left) < 5:
+        raise ValueError(
+            f"need at least 5 customers who gave up to fit patience, found {len(left)}"
+        )
+    bounds = (math.log(0.01), math.log(100.0))
+
+    def cost(x: float) -> float:
+        value = _log_likelihood(x, left, stayed, customers)
+        return -value if math.isfinite(value) else 1e300
+
+    best = optimize.minimize_scalar(cost, bounds=bounds, method="bounded", options={"xatol": 1e-6})
+    peak = -float(best.fun)
+    # profile-likelihood interval: where the log-likelihood is within χ²₁(0.95)/2 of its peak
+    drop = float(stats.chi2.ppf(0.95, 1)) / 2.0
+
+    def edge(x: float) -> float:
+        return -cost(x) - (peak - drop)
+
+    low = optimize.brentq(edge, bounds[0], best.x) if edge(bounds[0]) < 0 else bounds[0]
+    high = optimize.brentq(edge, best.x, bounds[1]) if edge(bounds[1]) < 0 else bounds[1]
+    factor = math.exp(float(best.x))
+    scaled = tuple(
+        replace(
+            q,
+            patience=p.LogNormal(
+                round(q.patience.mean * factor, 2), round(q.patience.std * factor, 2)
+            ),
+        )
+        for q in customers.personalities
+    )
+    fitted = replace(customers, personalities=scaled)
+    mean = sum(q.share * q.patience.mean for q in scaled)
+    return fitted, Patience(factor, math.exp(low), math.exp(high), len(left), len(stayed), mean)
 
 
 def _times(frame: pd.DataFrame, column: str) -> pd.Series:
@@ -72,8 +173,15 @@ def fit(
     started: str | None = None,
     finished: str | None = None,
     base: Scenario | None = None,
+    seen: str | None = None,
+    gave_up: str | None = None,
 ) -> Fit:
-    """Estimate arrivals (and repair times, if given) from one row per visit."""
+    """Estimate arrivals (and repair times and patience, if given) from one row per visit.
+
+    ``seen``: when the front desk started on the vehicle, blank if it never
+    did. ``gave_up``: when a customer who was never seen left. Rows with
+    neither (drove past, or not recorded) are left out of the patience fit.
+    """
     base = base or Scenario()
     when = _times(frame, arrived).dropna()
     if len(when) < 20:
@@ -102,5 +210,23 @@ def fit(
     elif started or finished:
         raise ValueError("give both --started and --finished, or neither")
 
+    patience = None
+    if seen and gave_up:
+        start = _times(frame, arrived)
+        served = (_times(frame, seen) - start).dt.total_seconds() / 60.0
+        left = (_times(frame, gave_up) - start).dt.total_seconds() / 60.0
+        left = left[served.isna()]  # seen in the end: the wait was not given up
+        customers, patience = fit_patience(left.dropna(), served.dropna(), params.customers)
+        params = replace(params, customers=customers)
+    elif seen or gave_up:
+        raise ValueError("give both --seen and --gave-up, or neither")
+
     scenario = replace(base, horizon=float(closes - opens) * 60.0, params=params)
-    return Fit(scenario=scenario, days=days, visits=len(when), opens=opens, repairs=repairs)
+    return Fit(
+        scenario=scenario,
+        days=days,
+        visits=len(when),
+        opens=opens,
+        repairs=repairs,
+        patience=patience,
+    )

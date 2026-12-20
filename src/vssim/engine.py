@@ -8,12 +8,16 @@ only in the :class:`~vssim.customers.Customer` policy plugged in. A vehicle:
 3. queues for an **inspection bay**, then is inspected;
 4. queues for a **repair bay** (express if the job is small and an express bay
    is staffed, general otherwise), and, if mechanics are a separate pool, waits
-   in the bay for a **mechanic**; it is then driven in, triaged and, if the work
-   can be done, repaired and checked;
+   in the bay for a **mechanic** (an express job takes a junior or a mechanic,
+   whichever is free first); it is then driven in, triaged and, if the work
+   can be done, repaired and checked, perhaps after waiting in the bay for a
+   part that was not in stock;
 5. settles the paperwork and leaves.
 
 At each of the three queues outside the bays the customer may run out of
-patience and *renege*. Once in a bay they stay.
+patience and *renege*. Once in a bay they stay. Customers who booked ahead
+arrive near their slot instead of at random, never drive past a queue and,
+by default, are served before walk-ins.
 
 Staff rotas (:class:`~vssim.params.Shift`) change how many of a resource are on
 duty. A resource is built at its largest size of the day; the units off duty
@@ -23,12 +27,14 @@ finishes the job in hand first, and nobody starts a new job on an empty desk.
 The doors close at the horizon. By default the day simply stops there and
 whatever is still inside is reported as ``in_system``. With ``overtime=True``
 the facility's own crew stays until the last vehicle inside has left, and is
-paid for it.
+paid for it, for at most :data:`OVERTIME_LIMIT` (with everyone of one kind off
+sick, the work could never finish).
 """
 
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Generator
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
@@ -38,7 +44,15 @@ import simpy
 from simpy.resources.resource import PriorityRequest
 
 from vssim import params as p
-from vssim.customers import Customer, Job, MoodyCustomer, PlainCustomer, arrival_stream
+from vssim.customers import (
+    Customer,
+    Job,
+    MoodyCustomer,
+    PlainCustomer,
+    arrival_stream,
+    booking_stream,
+    staff_stream,
+)
 
 Model = Literal["des", "hybrid"]
 MODELS: tuple[Model, ...] = ("des", "hybrid")
@@ -47,7 +61,7 @@ MODEL_NAMES: dict[Model, str] = {"des": "DES", "hybrid": "Hybrid"}
 Outcome = Literal["completed", "balked", "reneged", "in_system"]
 OUTCOMES: tuple[Outcome, ...] = ("completed", "balked", "reneged", "in_system")
 
-STAGES: tuple[str, ...] = ("Advisor", "Inspection", "General", "Express", "Mechanic")
+STAGES: tuple[str, ...] = ("Advisor", "Inspection", "General", "Express", "Mechanic", "Junior")
 """The resources, in the order a vehicle meets them."""
 
 STAGE_OF: dict[str, str] = dict(zip(p.RESOURCES, STAGES, strict=True))
@@ -58,6 +72,9 @@ STAFF_PRIORITY = -1
 
 SAMPLE_EVERY = 1.0
 """Minutes between snapshots of the queues and the busy resources."""
+
+OVERTIME_LIMIT = 24 * 60.0
+"""The longest the crew stays on after closing, in minutes."""
 
 Process = Generator[simpy.Event, Any, None]
 
@@ -92,10 +109,10 @@ class Scenario:
         for shift in self.shifts:
             if not isinstance(shift, p.Shift):
                 raise TypeError("shifts must be Shift objects")
-            if shift.resource == "mechanics" and self.facility.mechanics is None:
+            if shift.resource in ("mechanics", "juniors") and self.facility.mechanics is None:
                 raise ValueError(
-                    "a mechanics shift needs a separate pool of mechanics; with one mechanic "
-                    "per bay, put the shift on general_bays or express_bays"
+                    f"a {shift.resource} shift needs a separate pool of mechanics; with one "
+                    "mechanic per bay, put the shift on general_bays or express_bays"
                 )
             by_resource.setdefault(shift.resource, []).append(shift)
         for resource, shifts in by_resource.items():
@@ -114,12 +131,13 @@ class Scenario:
         counts = [s.count for s in self.shifts if s.resource == resource]
         return max([self.facility.count(resource), *counts])
 
-    def rota(self, resource: str) -> list[tuple[float, int]]:
+    def rota(self, resource: str, absent: int = 0) -> list[tuple[float, int]]:
         """``(minute, on duty)`` from opening to closing, one entry per change.
 
         From the horizon on (overtime), the facility's own count applies.
+        ``absent`` people off sick are missing from every level.
         """
-        base = self.facility.count(resource)
+        base = max(0, self.facility.count(resource) - absent)
         level: dict[float, int] = {0.0: base}
         for shift in sorted(
             (s for s in self.shifts if s.resource == resource), key=lambda s: s.start
@@ -129,7 +147,7 @@ class Scenario:
                 continue
             if end < self.horizon:
                 level.setdefault(end, base)
-            level[start] = shift.count
+            level[start] = max(0, shift.count - absent)
         level[self.horizon] = base
         points, last = [], None
         for t in sorted(level):
@@ -138,13 +156,33 @@ class Scenario:
                 last = level[t]
         return points
 
-    def staffed_minutes(self, resource: str, closed_at: float) -> float:
+    def staffed_minutes(self, resource: str, closed_at: float, absent: int = 0) -> float:
         """Unit-minutes of ``resource`` on duty from opening until ``closed_at``."""
-        points = self.rota(resource)
+        points = self.rota(resource, absent)
         total = 0.0
         for (t, level), (t_next, _) in zip(points, [*points[1:], (closed_at, 0)], strict=True):
             total += level * max(0.0, min(t_next, closed_at) - t)
         return total
+
+    def expected_arrivals(self) -> float:
+        """The mean number of arrivals in a day: walk-ins plus booked customers who show.
+
+        Exact, not simulated: the integral of the arrival rate over the opening
+        hours, which is piecewise constant, plus the expected bookings. The
+        experiments use it as a control variate.
+        """
+        a = self.params.arrivals
+        cuts = {0.0, self.horizon}
+        for day in range(int(self.horizon // 1440.0) + 1):
+            for start, end, _ in a.rush:
+                for hour in (start, end):
+                    t = day * 1440.0 + hour * 60.0
+                    if 0.0 < t < self.horizon:
+                        cuts.add(t)
+        points = sorted(cuts)
+        walk_ins = sum(a.rate((t0 + t1) / 2.0) * (t1 - t0) for t0, t1 in itertools.pairwise(points))
+        b = self.params.bookings
+        return self.demand * walk_ins + len(b.slots(self.horizon)) * (1.0 - b.no_show)
 
 
 class Centre:
@@ -162,7 +200,11 @@ class Centre:
                 self.resources[stage] = simpy.PriorityResource(env, capacity=size)
                 self.on_duty[stage] = size
                 self.held[stage] = []
+        self.twins: set[PriorityRequest] = set()
+        """Requests that shadow another: an express job waiting for a mechanic
+        of either kind is counted once, in the mechanics' queue."""
         self.inside = 0
+        self.arrived = 0
         self.doors_closed = False
         self.empty = env.event()
         """Fires once the doors are closed and the last vehicle has left."""
@@ -176,7 +218,11 @@ class Centre:
         resource = self.resources.get(stage)
         if resource is None:
             return 0
-        return sum(1 for request in resource.queue if request.priority != STAFF_PRIORITY)
+        return sum(
+            1
+            for request in resource.queue
+            if request.priority != STAFF_PRIORITY and request not in self.twins
+        )
 
     def busy(self, stage: str) -> int:
         """Units of ``stage`` serving a customer right now."""
@@ -243,6 +289,11 @@ class Visit:
     repaired: bool = False
     revenue: float = 0.0
     mood_end: float | None = None
+    booked: bool = False
+    parts_delay: float = 0.0
+    """Minutes spent in the bay waiting for a part (0: none needed)."""
+    crew: str | None = None
+    """Who did the work: ``Mechanic`` or ``Junior`` (None with one mechanic per bay)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,6 +310,8 @@ class Run:
     trace: pd.DataFrame = field(repr=False)
     """One row per minute: per stage, customers queueing ``q_``, units serving
     ``busy_`` and units on duty ``on_``."""
+    absent: dict[str, int] = field(default_factory=dict)
+    """Staff off sick that day, by resource."""
 
     @property
     def name(self) -> str:
@@ -319,7 +372,7 @@ def _vehicle(
         visit.left = env.now
         visit.mood_end = customer.mood
 
-    if customer.balks(centre.bay_queue()):
+    if not job.booked and customer.balks(centre.bay_queue()):
         leave("balked")
         return
 
@@ -343,8 +396,8 @@ def _vehicle(
             if wait_field == "wait_bay":
                 visit.bay = stage
             try:
-                if wait_field == "wait_bay" and "Mechanic" in centre.resources:
-                    yield from _repair(env, centre, customer, visit, service)
+                if wait_field == "wait_bay":
+                    yield from _in_bay(env, centre, job, customer, visit)
                 else:
                     yield env.timeout(service)
             finally:
@@ -360,19 +413,81 @@ def _vehicle(
         centre.exit()
 
 
-def _repair(
-    env: simpy.Environment, centre: Centre, customer: Customer, visit: Visit, minutes: float
+def _in_bay(
+    env: simpy.Environment, centre: Centre, job: Job, customer: Customer, visit: Visit
 ) -> Process:
-    """In the bay, wait for a free mechanic from the shared pool, then do the work."""
-    mechanics = centre.resources["Mechanic"]
+    """The work in the bay, with a wait for a part in the middle if one is not in stock."""
+    pooled = "Mechanic" in centre.resources
+    if job.parts_delay <= 0.0:
+        if pooled:
+            yield from _work(env, centre, job, customer, visit, job.bay_time)
+        else:
+            yield env.timeout(job.bay_time)
+        return
+    for minutes in (job.before_parts, None, job.after_parts):
+        if minutes is None:
+            visit.stage = "Parts"
+            visit.parts_delay = job.parts_delay
+            yield env.timeout(job.parts_delay)  # the bay stays taken; a pooled mechanic does not
+            visit.stage = str(visit.bay)
+        elif pooled:
+            yield from _work(env, centre, job, customer, visit, minutes)
+        else:
+            yield env.timeout(minutes)
+
+
+def _work(
+    env: simpy.Environment,
+    centre: Centre,
+    job: Job,
+    customer: Customer,
+    visit: Visit,
+    minutes: float,
+) -> Process:
+    """In the bay, wait for a free mechanic from the shared pool, then do ``minutes`` of work."""
     visit.stage = "Mechanic"
-    request, wait = yield from _queue(env, mechanics, customer, visit, patient=True)
-    assert request is not None
-    visit.wait_mechanic = wait
+    resource, request, wait = yield from _crew(env, centre, job, customer, visit)
+    visit.wait_mechanic = wait if visit.wait_mechanic is None else visit.wait_mechanic + wait
+    visit.crew = "Junior" if resource is centre.resources.get("Junior") else "Mechanic"
     try:
         yield env.timeout(minutes)
     finally:
-        mechanics.release(request)
+        resource.release(request)
+
+
+def _crew(
+    env: simpy.Environment, centre: Centre, job: Job, customer: Customer, visit: Visit
+) -> Generator[simpy.Event, Any, tuple[simpy.PriorityResource, PriorityRequest, float]]:
+    """A mechanic for this job. An express job asks juniors and mechanics at once
+    and takes whichever is free first, a junior if both are."""
+    mechanics = centre.resources["Mechanic"]
+    juniors = centre.resources.get("Junior")
+    if juniors is None or not job.express:
+        request, wait = yield from _queue(env, mechanics, customer, visit, patient=True)
+        assert request is not None
+        return mechanics, request, wait
+    priority = customer.priority()
+    junior = juniors.request(priority=priority)
+    senior = mechanics.request(priority=priority)
+    centre.twins.add(junior)
+    joined = visit.queue_joined = env.now
+    try:
+        yield junior | senior
+    finally:
+        centre.twins.discard(junior)
+    wait = env.now - joined
+    visit.queued += wait
+    visit.queue_joined = None
+    customer.waited(wait)
+    # Both may be granted in the same instant; hand back the one not used.
+    if junior.triggered:
+        if senior.triggered:
+            mechanics.release(senior)
+        else:
+            senior.cancel()
+        return juniors, junior, wait
+    junior.cancel()
+    return mechanics, senior, wait
 
 
 def _arrivals(
@@ -402,22 +517,81 @@ def _arrivals(
         if rng.random() * arrivals.peak > arrivals.rate(env.now):
             continue
         vid += 1
-        job = Job.draw(vid, seed, scenario.params)
-        rules = scenario.params.customers
-        customer: Customer = (
-            PlainCustomer(job, rules) if model == "des" else MoodyCustomer(job, rules)
-        )
-        visit = Visit(
-            vehicle=vid,
-            arrived=env.now,
-            personality=job.personality.name,
-            express=job.express,
-            repairable=job.repairable,
-            patience=job.patience,
-            mood_start=customer.mood,
-        )
-        visits.append((visit, customer))
-        env.process(_vehicle(env, centre, job, customer, visit))
+        _admit(env, centre, model, scenario, Job.draw(vid, seed, scenario.params), visits)
+
+
+def _bookings(
+    env: simpy.Environment,
+    centre: Centre,
+    model: Model,
+    scenario: Scenario,
+    seed: int,
+    visits: list[tuple[Visit, Customer]],
+) -> Process:
+    """Booked customers: each slot shows up or not, early or late, from a stream of its own."""
+    rules = scenario.params.bookings
+    rng = booking_stream(seed)
+    last = math.nextafter(scenario.horizon, 0.0)  # anyone due after closing arrives just before
+    due = []
+    for k, slot in enumerate(rules.slots(scenario.horizon), start=1):
+        shows = bool(rng.random() >= rules.no_show)
+        offset = float(rng.normal(0.0, rules.spread))  # drawn either way: no-shows move nobody
+        if shows:
+            due.append((min(max(slot + offset, 0.0), last), k))
+    for when, k in sorted(due):
+        if when > env.now:
+            yield env.timeout(when - env.now)
+        job = Job.draw(k, seed, scenario.params, booked=True)
+        _admit(env, centre, model, scenario, job, visits)
+
+
+def _admit(
+    env: simpy.Environment,
+    centre: Centre,
+    model: Model,
+    scenario: Scenario,
+    job: Job,
+    visits: list[tuple[Visit, Customer]],
+) -> None:
+    """A vehicle pulls in: its customer, its record, and its way through the centre."""
+    rules = scenario.params.customers
+    ahead = job.booked and scenario.params.bookings.first_in_line
+    customer: Customer = (
+        PlainCustomer(job, rules, ahead) if model == "des" else MoodyCustomer(job, rules, ahead)
+    )
+    centre.arrived += 1
+    visit = Visit(
+        vehicle=centre.arrived,
+        arrived=env.now,
+        personality=job.personality.name,
+        express=job.express,
+        repairable=job.repairable,
+        patience=job.patience,
+        mood_start=customer.mood,
+        booked=job.booked,
+    )
+    visits.append((visit, customer))
+    env.process(_vehicle(env, centre, job, customer, visit))
+
+
+def absences(scenario: Scenario, seed: int) -> dict[str, int]:
+    """How many of each resource's staff are off sick on the day ``seed``.
+
+    The same for both models and for every facility tried: person k of a
+    resource is absent when the k-th number of its stream falls below the rate.
+    """
+    rate = scenario.params.absences.rate
+    if rate <= 0.0:
+        return {}
+    absent = {}
+    for index, resource in enumerate(p.RESOURCES):
+        people = scenario.capacity(resource)
+        if not people or not scenario.facility.staffed(resource):
+            continue
+        count = int((staff_stream(seed, index).random(people) < rate).sum())
+        if count:
+            absent[resource] = count
+    return absent
 
 
 def _rota(
@@ -469,16 +643,19 @@ def simulate(
     centre = Centre(env, scenario)
     visits: list[tuple[Visit, Customer]] = []
     samples: list[dict[str, float]] = []
+    absent = absences(scenario, seed)
     for resource, stage in STAGE_OF.items():
-        rota = scenario.rota(resource)
+        rota = scenario.rota(resource, absent.get(resource, 0))
         if stage in centre.resources and rota != [(0.0, centre.resources[stage].capacity)]:
             env.process(_rota(env, centre, stage, rota))
     env.process(_arrivals(env, centre, model, scenario, seed, visits))
+    if scenario.params.bookings.per_day:
+        env.process(_bookings(env, centre, model, scenario, seed, visits))
     env.process(_monitor(env, centre, samples))
 
     env.run(until=scenario.horizon)
     if scenario.overtime and not centre.empty.triggered:
-        env.run(until=centre.empty)
+        env.run(until=centre.empty | env.timeout(OVERTIME_LIMIT))
     closed_at = env.now
 
     for visit, customer in visits:
@@ -492,5 +669,11 @@ def simulate(
     trace = pd.DataFrame(samples)
     trace = trace[trace["time"] < closed_at].reset_index(drop=True)
     return Run(
-        model=model, scenario=scenario, seed=seed, closed_at=closed_at, visits=frame, trace=trace
+        model=model,
+        scenario=scenario,
+        seed=seed,
+        closed_at=closed_at,
+        visits=frame,
+        trace=trace,
+        absent=absent,
     )

@@ -9,6 +9,13 @@ Because both models replay the same arrivals and jobs for a given seed (common
 random numbers), the hybrid-minus-DES *difference* is computed day by day. Its
 interval is usually far narrower than either model's own: the shared noise
 cancels.
+
+Much of what is left is how many vehicles happened to turn up. That number's
+mean is known exactly (:meth:`~vssim.engine.Scenario.expected_arrivals`), so
+it serves as a *control variate*: each KPI is regressed on the day's arrivals
+and read off at the expected count, which removes the part of its noise that
+the arrival count explains (Lavenberg & Welch, 1981). From
+:data:`CONTROL_FROM` days on, every mean and interval here is controlled.
 """
 
 from __future__ import annotations
@@ -22,7 +29,7 @@ import pickle
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import TypeVar
+from typing import Literal, TypeVar
 
 import numpy as np
 import pandas as pd
@@ -54,22 +61,64 @@ def replicate(
     return frame
 
 
+Values = Sequence[float] | pd.Series | np.ndarray
+
+CONTROL_FROM = 8
+"""Days needed before a control variate is used. It costs a degree of freedom,
+which a handful of days cannot spare."""
+
+
 def interval(
-    values: Sequence[float] | pd.Series | np.ndarray, level: float = 0.95
+    values: Values,
+    level: float = 0.95,
+    control: Values | None = None,
+    expected: float | None = None,
 ) -> tuple[float, float]:
     """Mean and Student-t interval half-width at ``level`` (95 % by default), ignoring NaNs.
 
-    The half-width is NaN when fewer than two values remain.
+    Given a ``control`` measured on the same days and its ``expected`` value,
+    the mean is adjusted by regression on it (see :func:`moments`). The
+    half-width is NaN when fewer than two values remain.
     """
-    x = np.asarray(values, dtype=float)
-    x = x[~np.isnan(x)]
-    if len(x) == 0:
-        return math.nan, math.nan
-    mean = float(x.mean())
-    if len(x) < 2:
+    mean, se, df = moments(values, control, expected)
+    if math.isnan(se):
         return mean, math.nan
-    half = float(stats.t.ppf(0.5 + level / 2, len(x) - 1) * x.std(ddof=1) / math.sqrt(len(x)))
-    return mean, half
+    return mean, float(stats.t.ppf(0.5 + level / 2, df) * se)
+
+
+def moments(
+    values: Values, control: Values | None = None, expected: float | None = None
+) -> tuple[float, float, int]:
+    """Mean, its standard error and the degrees of freedom, ignoring NaN values.
+
+    With a control variate C of known mean μ, and at least :data:`CONTROL_FROM`
+    days, the estimate is the regression of the values on C read off at μ::
+
+        ȳ − b (C̄ − μ),   b = Σ(y − ȳ)(C − C̄) / Σ(C − C̄)²
+
+    with the standard error of a regression prediction on n − 2 degrees of
+    freedom. Otherwise it is the plain mean on n − 1.
+    """
+    y = np.asarray(values, dtype=float)
+    c = None if control is None else np.asarray(control, dtype=float)
+    keep = ~np.isnan(y)
+    y = y[keep]
+    n = len(y)
+    if n == 0:
+        return math.nan, math.nan, 0
+    if n < 2:
+        return float(y.mean()), math.nan, 0
+    if c is not None and expected is not None and n >= CONTROL_FROM:
+        c = c[keep]
+        spread = float(((c - c.mean()) ** 2).sum())
+        if spread > 0:
+            slope = float(((y - y.mean()) * (c - c.mean())).sum()) / spread
+            mean = float(y.mean() - slope * (c.mean() - expected))
+            residual = y - y.mean() - slope * (c - c.mean())
+            s2 = float((residual**2).sum()) / (n - 2)
+            se = math.sqrt(s2 * (1.0 / n + (c.mean() - expected) ** 2 / spread))
+            return mean, se, n - 2
+    return float(y.mean()), float(y.std(ddof=1)) / math.sqrt(n), n - 1
 
 
 def compare(
@@ -83,15 +132,22 @@ def compare(
     ``diff`` (hybrid − DES), ``diff_ci``, and ``significant``: True when the
     difference's 95 % interval excludes zero.
     """
+    scenario = scenario or Scenario()
     des = replicate("des", scenario, seed, reps)
     hyb = replicate("hybrid", scenario, seed, reps)
-    return pd.DataFrame([_paired(k.key, des, hyb) for k in KPIS]).set_index("kpi")
+    expected = scenario.expected_arrivals()
+    return pd.DataFrame([_paired(k.key, des, hyb, expected) for k in KPIS]).set_index("kpi")
 
 
-def _paired(key: str, des: pd.DataFrame, hyb: pd.DataFrame) -> dict[str, object]:
-    d_mean, d_ci = interval(des[key])
-    h_mean, h_ci = interval(hyb[key])
-    diff_mean, diff_ci = interval(hyb[key] - des[key])
+def _paired(
+    key: str, des: pd.DataFrame, hyb: pd.DataFrame, expected: float | None = None
+) -> dict[str, object]:
+    # Both models see the same arrivals, so either frame's count is the control;
+    # the arrivals themselves are left as they were counted.
+    control = None if key == "arrivals" else des["arrivals"]
+    d_mean, d_ci = interval(des[key], control=control, expected=expected)
+    h_mean, h_ci = interval(hyb[key], control=control, expected=expected)
+    diff_mean, diff_ci = interval(hyb[key] - des[key], control=control, expected=expected)
     return {
         "kpi": key,
         "des": d_mean,
@@ -191,8 +247,9 @@ def stress(
 
     job = partial(_stress_days, scenario=scenario, seed=seed, reps=reps)
     days = dict(zip(tasks, _map(job, tasks, workers, tick), strict=True))
+    expected = {d: replace(scenario, demand=d).expected_arrivals() for d in levels}
     rows = [
-        {"demand": d, **_paired(k.key, days[d, "des"], days[d, "hybrid"])}
+        {"demand": d, **_paired(k.key, days[d, "des"], days[d, "hybrid"], expected[d])}
         for d in levels
         for k in KPIS
     ]
@@ -219,7 +276,14 @@ OBJECTIVES: dict[str, Objective] = {
     "completion": Objective("completion_rate", maximise=True),
 }
 
-FACILITY_COLUMNS = ("advisors", "inspection_bays", "general_bays", "express_bays", "mechanics")
+FACILITY_COLUMNS = (
+    "advisors",
+    "inspection_bays",
+    "general_bays",
+    "express_bays",
+    "mechanics",
+    "juniors",
+)
 
 
 def grid(
@@ -228,19 +292,28 @@ def grid(
     general_bays: Iterable[int],
     express_bays: Iterable[int],
     mechanics: Iterable[int] | None = None,
+    juniors: Iterable[int] = (0,),
 ) -> list[p.Facility]:
     """Every combination of the given counts, each validated as a :class:`Facility`.
 
     ``mechanics=None`` keeps one mechanic per bay; otherwise mechanics are a
-    shared pool of each given size.
+    shared pool of each given size, beside each given number of ``juniors``.
     """
     axes = [sorted(set(a)) for a in (advisors, inspection_bays, general_bays, express_bays)]
     crews: list[int | None] = [None]
     if mechanics is not None:
         crews = [*sorted(set(mechanics))]
-    if not all(axes) or not crews:
+    youth = sorted(set(juniors))
+    if not all(axes) or not crews or not youth:
         raise ValueError("every resource needs at least one value to try")
-    return [p.Facility(a, i, g, e, m) for a, i, g, e in itertools.product(*axes) for m in crews]
+    if mechanics is None and any(youth):
+        raise ValueError("junior mechanics need a shared pool: give mechanics counts too")
+    return [
+        p.Facility(a, i, g, e, m, j)
+        for a, i, g, e in itertools.product(*axes)
+        for m in crews
+        for j in youth
+    ]
 
 
 def facility_of(row: pd.Series | dict[str, float]) -> p.Facility:
@@ -252,39 +325,42 @@ def facility_of(row: pd.Series | dict[str, float]) -> p.Facility:
         int(row["general_bays"]),
         int(row["express_bays"]),
         mechanics or None,
+        int(row.get("juniors", 0) or 0),
     )
 
 
-def _summary(facility: p.Facility, days: pd.DataFrame) -> dict[str, float]:
+def _summary(facility: p.Facility, days: pd.DataFrame, expected: float) -> dict[str, float]:
     row: dict[str, float] = {
         "advisors": facility.advisors,
         "inspection_bays": facility.inspection_bays,
         "general_bays": facility.general_bays,
         "express_bays": facility.express_bays,
         "mechanics": facility.mechanics or 0,
+        "juniors": facility.juniors,
         "staff": facility.staff,
         "days": len(days),
     }
     for key in days.columns:
-        mean, half = interval(days[key])
+        control = None if key == "arrivals" else days["arrivals"]
+        mean, half = interval(days[key], control=control, expected=expected)
         row[key] = mean
         row[f"{key}_ci"] = half
     return row
 
 
-def _p_worse(diffs: np.ndarray) -> float:
+def _p_worse(
+    diffs: np.ndarray, control: np.ndarray | None = None, expected: float | None = None
+) -> float:
     """Two-sided paired-t p-value that the mean of ``diffs`` (leader − rival) is zero.
 
     1 when the rival is no worse on average or the data cannot say.
     """
-    x = diffs[~np.isnan(diffs)]
-    if len(x) < 2 or not x.mean() > 0:
+    mean, se, df = moments(diffs, control, expected)
+    if math.isnan(mean) or math.isnan(se) or not mean > 0:
         return 1.0
-    sd = float(x.std(ddof=1))
-    if sd == 0.0:
+    if se == 0.0:
         return 0.0  # worse on every single day, by the same amount
-    t = float(x.mean()) / (sd / math.sqrt(len(x)))
-    return float(2.0 * stats.t.sf(t, len(x) - 1))
+    return float(2.0 * stats.t.sf(mean / se, df))
 
 
 def holm(p_values: Sequence[float], alpha: float = 0.05) -> list[bool]:
@@ -307,6 +383,40 @@ def _excluded(gap: float, half: float) -> bool:
     return not math.isnan(half) and gap > half
 
 
+Method = Literal["full", "race", "ocba"]
+METHODS: tuple[Method, ...] = ("full", "race", "ocba")
+FIRST_ROUND = 3
+"""Days every facility gets before racing or OCBA starts to choose."""
+
+
+def ocba(means: np.ndarray, spreads: np.ndarray, leader: int) -> np.ndarray:
+    """Optimal computing budget allocation (Chen et al., 2000): the share of further
+    days each facility should have.
+
+    ``means`` are scores (bigger is better) and ``spreads`` the standard
+    deviation of each facility's day-by-day difference from the ``leader``.
+    A rival's share grows with (spread / gap)²: close calls on noisy days need
+    the most days. With common random numbers the leader is compared on paired
+    days, so it gets as many as the busiest rival, not the usual formula's more.
+    """
+    gaps = np.maximum(means[leader] - means, 1e-9 * (1.0 + abs(means[leader])))
+    weights = (np.maximum(spreads, 1e-12) / gaps) ** 2
+    weights[leader] = 0.0
+    weights[leader] = weights.max() if len(weights) > 1 else 1.0
+    share: np.ndarray = weights / weights.sum()
+    return share
+
+
+def _spread(leader: np.ndarray, rival: np.ndarray) -> float:
+    """Standard deviation of the day-by-day difference, over the days both have."""
+    n = min(len(leader), len(rival))
+    if n < 2:
+        return 0.0
+    diff = leader[:n] - rival[:n]
+    diff = diff[~np.isnan(diff)]
+    return float(diff.std(ddof=1)) if len(diff) > 1 else 0.0
+
+
 def sweep(
     facilities: Sequence[p.Facility],
     model: Model = "hybrid",
@@ -317,8 +427,10 @@ def sweep(
     workers: int | None = None,
     progress: Callable[[int, int], None] | None = None,
     screen: bool = False,
+    method: Method | None = None,
+    budget: int | None = None,
 ) -> pd.DataFrame:
-    """Evaluate every facility over the same ``reps`` days, best first.
+    """Evaluate every facility over the same days, best first.
 
     Each facility sees identical arrivals and jobs (common random numbers), so the
     ranking reflects the facility and not the luck of its draws. Ties go to the
@@ -330,15 +442,19 @@ def sweep(
     ``gap_ci``; ``contender``: True when the data cannot tell it from the best;
     and ``days``, the days it was simulated.
 
-    With ``screen=True`` the sweep races the facilities instead: every one gets
-    a few days, those already significantly worse than the leader drop out, and
-    the days double for the rest until ``reps`` is reached or one is left. Most
-    of a large grid is usually settled within the first round, so this costs a
-    fraction of the full sweep; dropped facilities keep their shorter record.
-    Each round compares every survivor with the leader at once, so the drop
-    test is corrected for multiple comparisons (Holm's step-down): the chance
-    of wrongly dropping any facility as good as the leader stays at most 5 %
-    per round.
+    ``method`` chooses how the days are spent; ``screen=True`` is ``"race"``.
+
+    * ``"full"``: every facility gets ``reps`` days.
+    * ``"race"``: every facility gets a few days, those already significantly
+      worse than the leader drop out, and the days double for the rest until
+      ``reps`` is reached or one is left. Each round compares every survivor
+      with the leader at once, so the drop test is corrected for multiple
+      comparisons (Holm's step-down): the chance of wrongly dropping any
+      facility as good as the leader stays at most 5 % per round.
+    * ``"ocba"``: every facility gets a few days, then ``budget`` facility-days
+      in all (default: half the full sweep) are handed out a round at a time
+      by :func:`ocba`, to the facilities whose comparison with the leader is
+      closest and noisiest, never more than ``reps`` to one facility.
     """
     if not facilities:
         raise ValueError("nothing to sweep: no facilities given")
@@ -346,62 +462,125 @@ def sweep(
         raise ValueError(f"objective must be one of {sorted(OBJECTIVES)}, got {objective!r}")
     if model not in MODELS:
         raise ValueError(f"model must be one of {MODELS}, got {model!r}")
+    method = method or ("race" if screen else "full")
+    if method not in METHODS:
+        raise ValueError(f"method must be one of {METHODS}, got {method!r}")
     _check_reps(reps)
     scenario = scenario or Scenario()
+    expected = scenario.expected_arrivals()
     goal = OBJECTIVES[objective]
     sign = 1.0 if goal.maximise else -1.0  # sign * objective: bigger is always better
-    total = len(facilities) * reps
+    count = len(facilities)
+    total = count * reps
+    if method == "ocba":
+        first = min(reps, FIRST_ROUND)
+        budget = total // 2 if budget is None else budget
+        if not isinstance(budget, int) or budget < 1:
+            raise ValueError(f"budget must be a whole number of days, got {budget!r}")
+        total = min(total, max(budget, count * first))
     simulated = 0
 
     def tick(frame: pd.DataFrame) -> None:
         nonlocal simulated
         simulated += len(frame)
         if progress is not None:
-            progress(simulated, total)
+            progress(min(simulated, total), total)
 
     days: list[pd.DataFrame] = [pd.DataFrame() for _ in facilities]
-    alive = list(range(len(facilities)))
-    have = 0
-    batch = min(reps, 3) if screen else reps
-    while alive and have < reps:
-        batch = min(batch, reps - have)
-        tasks = [(scenario.with_facility(facilities[i]), seed + have, batch) for i in alive]
-        new = _map(partial(_days, model=model), tasks, workers, tick)
-        for i, frame in zip(alive, new, strict=True):
+
+    def run(more: dict[int, int]) -> None:
+        """Give facility i ``more[i]`` further days, the next seeds in line."""
+        order = [i for i, n in more.items() if n > 0]
+        tasks = [
+            (scenario.with_facility(facilities[i]), seed + len(days[i]), more[i]) for i in order
+        ]
+        for i, frame in zip(
+            order, _map(partial(_days, model=model), tasks, workers, tick), strict=True
+        ):
             days[i] = pd.concat([days[i], frame])
-        have += batch
-        batch = have  # double the days each round
-        if not screen or len(alive) == 1:
-            continue
-        scores = np.array([sign * days[i][goal.kpi].to_numpy(float) for i in alive])
-        leader = int(np.nanargmax(np.nanmean(scores, axis=1))) if not np.isnan(scores).all() else 0
-        rivals = [j for j in range(len(alive)) if j != leader]
-        worse = holm([_p_worse(scores[leader] - scores[j]) for j in rivals])
-        dropped = {alive[j] for j, w in zip(rivals, worse, strict=True) if w}
-        alive = [i for i in alive if i not in dropped]
-    if progress is not None and simulated < total:  # racing finished early
+
+    def score(i: int) -> np.ndarray:
+        values: np.ndarray = sign * days[i][goal.kpi].to_numpy(float)
+        return values
+
+    def leader_of(alive: Sequence[int]) -> int:
+        means = [np.nanmean(score(i)) if len(days[i]) else -np.inf for i in alive]
+        return alive[int(np.nanargmax(means))] if not np.isnan(means).all() else alive[0]
+
+    if method == "ocba":
+        run(dict.fromkeys(range(count), min(reps, FIRST_ROUND)))
+        step = max(count, total // 10)
+        while simulated < total:
+            leader = leader_of(range(count))
+            n = np.array([len(d) for d in days])
+            means = np.array([np.nanmean(score(i)) for i in range(count)])
+            spreads = np.array([_spread(score(leader), score(i)) for i in range(count)])
+            share = ocba(np.nan_to_num(means, nan=-np.inf), spreads, leader)
+            room = reps - n
+            if not room.any():
+                break
+            want = share * (n.sum() + min(step, total - simulated)) - n
+            more: dict[int, int] = {}
+            left = min(step, total - simulated)
+            for i in np.argsort(-want):
+                if left <= 0:
+                    break
+                give = int(min(room[i], left, max(1, math.ceil(want[i]))))
+                if give > 0 and want[i] > 0:
+                    more[int(i)] = give
+                    left -= give
+            if not more:  # every shortfall is filled: top up wherever there is room
+                i = int(np.argmax(room))
+                more[i] = int(min(room[i], left))
+            run(more)
+    else:
+        alive = list(range(count))
+        have = 0
+        batch = min(reps, FIRST_ROUND) if method == "race" else reps
+        while alive and have < reps:
+            batch = min(batch, reps - have)
+            run(dict.fromkeys(alive, batch))
+            have += batch
+            batch = have  # double the days each round
+            if method != "race" or len(alive) == 1:
+                continue
+            leader = leader_of(alive)
+            control = days[leader]["arrivals"].to_numpy(float)
+            rivals = [i for i in alive if i != leader]
+            worse = holm([_p_worse(score(leader) - score(i), control, expected) for i in rivals])
+            dropped = {i for i, w in zip(rivals, worse, strict=True) if w}
+            alive = [i for i in alive if i not in dropped]
+    if progress is not None and simulated < total:  # finished early
         progress(total, total)
 
-    frame = pd.DataFrame([_summary(f, d) for f, d in zip(facilities, days, strict=True)])
+    frame = pd.DataFrame([_summary(f, d, expected) for f, d in zip(facilities, days, strict=True)])
     for col in (*FACILITY_COLUMNS, "staff", "days"):
         frame[col] = frame[col].astype(int)
     frame["_score"] = sign * frame[goal.kpi]
+    keys = ["days", "_score", "staff"] if method == "race" else ["_score", "staff"]
     order = frame.sort_values(
-        ["days", "_score", "staff"], ascending=[False, False, True], na_position="last"
+        keys, ascending=[k == "staff" for k in keys], na_position="last"
     ).index.to_list()
     frame = frame.loc[order].drop(columns="_score").reset_index(drop=True)
     days = [days[i] for i in order]
 
     best = sign * days[0][goal.kpi].to_numpy(float)
+    control = days[0]["arrivals"].to_numpy(float)
     gaps = []
     for d in days:
-        n = len(d)
-        gaps.append(interval(best[:n] - sign * d[goal.kpi].to_numpy(float)))
+        both = min(len(d), len(best))  # paired on the days both have
+        gaps.append(
+            interval(
+                best[:both] - sign * d[goal.kpi].to_numpy(float)[:both],
+                control=control[:both],
+                expected=expected,
+            )
+        )
     frame["gap"] = [g for g, _ in gaps]
     frame["gap_ci"] = [h for _, h in gaps]
     full = len(days[0])  # a facility raced out early was already shown to be worse
     frame["contender"] = [
-        i == 0 or (len(d) == full and not _excluded(g, h))
+        i == 0 or ((method != "race" or len(d) == full) and not _excluded(g, h))
         for i, (d, (g, h)) in enumerate(zip(days, gaps, strict=True))
     ]
     return frame
@@ -560,4 +739,139 @@ def sensitivity(
     frame = pd.DataFrame(rows).sort_values("swing", ascending=False, na_position="last")
     frame = frame.reset_index(drop=True)
     frame.attrs.update(base=float(np.nanmean(base)), kpi=kpi, change=change)
+    return frame
+
+
+# ─── Interactions too: Morris screening ────────────────────────────────────────
+
+MORRIS_LEVELS = 4
+"""Grid points per assumption, from ``1 − change`` to ``1 + change``."""
+
+
+def _morris_days(
+    task: tuple[tuple[str, float], ...], scenario: Scenario, model: Model, seed: int, reps: int
+) -> pd.DataFrame:
+    turned = scenario
+    for key, factor in task:
+        if factor != 1.0:
+            turned = KNOB[key].turn(turned, factor)
+    return replicate(model, turned, seed, reps)
+
+
+def morris(
+    scenario: Scenario | None = None,
+    model: Model = "hybrid",
+    kpi: str = "net_profit",
+    change: float = 0.2,
+    seed: int = p.SEED,
+    reps: int = 5,
+    trajectories: int = 10,
+    knobs: Sequence[str] | None = None,
+    workers: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> pd.DataFrame:
+    """Elementary-effects screening (Morris, 1991), with every assumption moving at once.
+
+    One-at-a-time sensitivity (:func:`sensitivity`) turns each assumption from
+    the base case alone, so it cannot see interactions: longer repairs may
+    matter little at today's demand and a lot at double it. Morris walks
+    ``trajectories`` random paths through the ±``change`` box. Each path starts
+    at a random corner of a :data:`MORRIS_LEVELS`-point grid and moves one
+    assumption at a time, in random order, by two thirds of its range; the
+    change in ``kpi`` per step, scaled to the full range, is one *elementary
+    effect* of that assumption, measured with the others somewhere else.
+
+    Columns: ``knob``, ``label``; ``mu_star``, the mean absolute effect (how
+    much it matters), with ``mu_star_ci``, a 95 % interval over paths; ``mu``,
+    the signed mean (which way it pushes); and ``sigma``, the spread of the
+    effects. A ``sigma`` as large as ``mu_star`` means the effect depends on
+    where the other assumptions are: an interaction, or a curve. Effects are
+    in ``kpi``'s units, for moving from ``1 − change`` to ``1 + change``, so
+    they compare with :func:`sensitivity`'s ``high − low``. Every point replays
+    the same ``reps`` days, so steps are paired. Costs ``trajectories × (k+1)
+    × reps`` days for ``k`` assumptions. Sorted by ``mu_star``.
+    """
+    if kpi not in KPI:
+        raise ValueError(f"unknown KPI {kpi!r}")
+    if not 0 < change < 1:
+        raise ValueError(f"change must be between 0 and 1, got {change!r}")
+    if model not in MODELS:
+        raise ValueError(f"model must be one of {MODELS}, got {model!r}")
+    _check_reps(reps)
+    if not isinstance(trajectories, int) or isinstance(trajectories, bool) or trajectories < 2:
+        raise ValueError(f"trajectories must be a whole number of at least 2, got {trajectories!r}")
+    scenario = scenario or Scenario()
+    if knobs is None:
+        keys = [k.key for k in KNOBS if k.key != "lifetime_value" or kpi in GOODWILL_KPIS]
+    else:
+        keys = list(dict.fromkeys(knobs))
+    unknown = sorted(set(keys) - set(KNOB))
+    if unknown:
+        raise ValueError(f"unknown assumptions {unknown}; choose from {sorted(KNOB)}")
+    if not keys:
+        raise ValueError("no assumptions to screen")
+
+    rng = np.random.default_rng([seed, 0x6D6F7272])  # the design has a stream of its own
+    step = MORRIS_LEVELS / (2 * (MORRIS_LEVELS - 1))  # 2/3 of the range: every level is used
+    starts = np.arange(MORRIS_LEVELS // 2) / (MORRIS_LEVELS - 1)  # 0, 1/3: room to step up
+    paths: list[list[tuple[int, float]]] = []  # per path: (knob moved, signed step) per move
+    points: list[np.ndarray] = []
+    for _ in range(trajectories):
+        x = rng.choice(starts, size=len(keys))
+        up = rng.random(len(keys)) < 0.5
+        x = np.where(up, x, x + step)  # going down starts high
+        points.append(x.copy())
+        moves = []
+        for i in rng.permutation(len(keys)):
+            delta = step if up[i] else -step
+            x[i] += delta
+            points.append(x.copy())
+            moves.append((int(i), delta))
+        paths.append(moves)
+
+    def factors(x: np.ndarray) -> tuple[tuple[str, float], ...]:
+        return tuple(
+            (key, float(1.0 - change + 2.0 * change * level))
+            for key, level in zip(keys, x, strict=True)
+        )
+
+    tasks = [factors(x) for x in points]
+    count = 0
+
+    def tick(_: pd.DataFrame) -> None:
+        nonlocal count
+        count += 1
+        if progress is not None:
+            progress(count, len(tasks))
+
+    job = partial(_morris_days, scenario=scenario, model=model, seed=seed, reps=reps)
+    results = [frame[kpi].to_numpy(float) for frame in _map(job, tasks, workers, tick)]
+
+    effects: list[list[float]] = [[] for _ in keys]
+    at = 0
+    for moves in paths:
+        for i, delta in moves:
+            before, after = results[at], results[at + 1]
+            effects[i].append(float(np.nanmean(after - before)) / delta)
+            at += 1
+        at += 1  # the next path starts afresh
+    rows = []
+    for key, ee in zip(keys, effects, strict=True):
+        e = np.asarray(ee)
+        mu_star, mu_star_ci = interval(np.abs(e))
+        rows.append(
+            {
+                "knob": key,
+                "label": KNOB[key].label,
+                "mu_star": mu_star,
+                "mu_star_ci": mu_star_ci,
+                "mu": float(np.nanmean(e)),
+                "sigma": float(np.nanstd(e, ddof=1)) if np.isfinite(e).sum() > 1 else math.nan,
+            }
+        )
+    frame = pd.DataFrame(rows).sort_values("mu_star", ascending=False, na_position="last")
+    frame = frame.reset_index(drop=True)
+    frame.attrs.update(
+        base=float(np.nanmean(results[0])), kpi=kpi, change=change, trajectories=trajectories
+    )
     return frame
