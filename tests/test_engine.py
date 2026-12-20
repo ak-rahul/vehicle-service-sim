@@ -228,10 +228,9 @@ def test_personality_shares_need_not_sum_to_one_exactly() -> None:
 
 def test_overtime_stops_when_the_work_can_never_finish() -> None:
     """With the only mechanic off sick, cars in the bays wait for ever. Overtime
-    used to wait for them too, sampling the queues every minute until memory ran out."""
+    used to wait for them too, sampling the queues every minute until memory ran
+    out, then for the 24 h backstop, paying everyone else to stand around."""
     from dataclasses import replace
-
-    from vssim.engine import OVERTIME_LIMIT
 
     facility = p.Facility(
         advisors=3, inspection_bays=3, general_bays=4, express_bays=1, mechanics=1, juniors=0
@@ -239,6 +238,18 @@ def test_overtime_stops_when_the_work_can_never_finish() -> None:
     scenario = Scenario(facility, overtime=True, params=replace(D, absences=p.Absences(0.5)))
     run = simulate("hybrid", scenario, seed=2)
     assert run.absent.get("mechanics") == 1
-    assert run.overtime == OVERTIME_LIMIT
-    assert (run.visits["outcome"] == "in_system").any()
-    assert len(run.trace) <= scenario.horizon + OVERTIME_LIMIT + 1
+    stuck = run.visits[run.visits["outcome"] == "in_system"]
+    assert len(stuck) > 0
+    assert run.overtime < 3 * 60  # the last queue gives up, then the day is over
+    last = max(run.events["time"].max(), scenario.horizon)
+    assert run.closed_at - last <= 1.0  # within a snapshot of the last thing that could happen
+    assert set(run.events.groupby("vehicle")["state"].last()[stuck["vehicle"]]) <= {"wait"}
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_overtime_that_can_finish_is_unchanged(seed: int) -> None:
+    """Detecting a stuck day must not cut short one where work is still going on."""
+    scenario = Scenario(overtime=True, demand=1.5)
+    run = simulate("hybrid", scenario, seed=seed)
+    assert (run.visits["outcome"] != "in_system").all()
+    assert run.closed_at == pytest.approx(run.events["time"].max())

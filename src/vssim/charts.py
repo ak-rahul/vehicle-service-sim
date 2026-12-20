@@ -185,14 +185,14 @@ def outcomes(runs: Sequence[Run]) -> go.Figure:
 
 def queues(runs: Sequence[Run]) -> go.Figure:
     """Queue length at each stage through the day, one small panel per stage."""
-    stages = [s for s in STAGES if all(r.trace[f"on_{s}"].any() for r in runs)]
     titles = {
         "Advisor": "waiting for an advisor",
         "Inspection": "waiting for inspection",
         "General": "waiting for a general bay",
         "Express": "waiting for an express bay",
         "Mechanic": "in a bay, waiting for a mechanic",
-    }
+    }  # an express job waiting for a junior is counted once, with the mechanics
+    stages = [s for s in STAGES if s in titles and all(r.trace[f"on_{s}"].any() for r in runs)]
     fig = make_subplots(
         rows=len(stages),
         cols=1,
@@ -263,8 +263,15 @@ def waits(runs: Sequence[Run]) -> go.Figure:
 
 def utilisation(table: pd.DataFrame) -> go.Figure:
     """Share of each resource in use, from :func:`vssim.experiment.compare`'s output."""
-    keys = ["util_advisor", "util_inspection", "util_general", "util_express", "util_mechanic"]
-    labels = ["Advisors", "Inspection", "General bays", "Express bays", "Mechanics"]
+    keys = [
+        "util_advisor",
+        "util_inspection",
+        "util_general",
+        "util_express",
+        "util_mechanic",
+        "util_junior",
+    ]
+    labels = ["Advisors", "Inspection", "General bays", "Express bays", "Mechanics", "Juniors"]
     return _paired_bars(
         table, keys, labels, "How busy each resource was", "% of on-duty time in use"
     )

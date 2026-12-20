@@ -82,3 +82,20 @@ def test_page_embeds_the_data(runs) -> None:  # type: ignore[no-untyped-def]
 def test_nothing_to_replay() -> None:
     with pytest.raises(ValueError, match="nothing"):
         payload([])
+
+
+def test_charts_handle_juniors(runs) -> None:  # type: ignore[no-untyped-def]
+    """Juniors used to crash the dashboard's queue chart (no panel title for them)."""
+    from vssim import charts
+    from vssim.experiment import compare
+
+    titles = [a.text for a in charts.queues(runs).layout.annotations]
+    assert not any("junior" in t for t in titles)  # their queue is counted with the mechanics
+    table = compare(BUSY, reps=2, seed=8)
+    names = {name for trace in charts.utilisation(table).data for name in trace.y}
+    assert "Juniors" in names
+
+
+def test_names_from_a_centre_file_are_escaped_in_the_tooltip() -> None:
+    page = html([simulate(m, Scenario(), seed=1) for m in ("des", "hybrid")])
+    assert "${esc(hit.car.kind)}" in page

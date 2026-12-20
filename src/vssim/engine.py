@@ -27,8 +27,9 @@ finishes the job in hand first, and nobody starts a new job on an empty desk.
 The doors close at the horizon. By default the day simply stops there and
 whatever is still inside is reported as ``in_system``. With ``overtime=True``
 the facility's own crew stays until the last vehicle inside has left, and is
-paid for it, for at most :data:`OVERTIME_LIMIT` (with everyone of one kind off
-sick, the work could never finish).
+paid for it. If the rest can never leave (the only mechanic is off sick, say),
+overtime ends as soon as nothing more can happen; :data:`OVERTIME_LIMIT` is a
+backstop.
 """
 
 from __future__ import annotations
@@ -74,7 +75,7 @@ SAMPLE_EVERY = 1.0
 """Minutes between snapshots of the queues and the busy resources."""
 
 OVERTIME_LIMIT = 24 * 60.0
-"""The longest the crew stays on after closing, in minutes."""
+"""The longest the crew stays on after closing, in minutes: a backstop."""
 
 Process = Generator[simpy.Event, Any, None]
 
@@ -210,6 +211,10 @@ class Centre:
         self.doors_closed = False
         self.empty = env.event()
         """Fires once the doors are closed and the last vehicle has left."""
+        self.stuck = env.event()
+        """Fires in overtime once nothing more can happen (nothing is scheduled, so
+        whoever is still inside waits for staff who will never come), or at the backstop."""
+        self.overtime_from: float | None = None
 
     def note(self, visit: Visit, customer: Customer, state: str) -> None:
         """Record that ``visit`` moved to ``state`` now. Draws nothing random."""
@@ -654,6 +659,11 @@ def _monitor(env: simpy.Environment, centre: Centre, rows: list[dict[str, float]
             row[f"busy_{stage}"] = centre.busy(stage)
             row[f"on_{stage}"] = centre.working(stage)
         rows.append(row)
+        if centre.overtime_from is not None and not centre.stuck.triggered:
+            # SimPy changes nothing between events, so an empty schedule is final.
+            nothing_left = env.peek() == math.inf
+            if nothing_left or env.now - centre.overtime_from >= OVERTIME_LIMIT:
+                centre.stuck.succeed()
         yield env.timeout(SAMPLE_EVERY)
 
 
@@ -685,7 +695,8 @@ def simulate(
 
     env.run(until=scenario.horizon)
     if scenario.overtime and not centre.empty.triggered:
-        env.run(until=centre.empty | env.timeout(OVERTIME_LIMIT))
+        centre.overtime_from = env.now
+        env.run(until=centre.empty | centre.stuck)
     closed_at = env.now
 
     for visit, customer in visits:

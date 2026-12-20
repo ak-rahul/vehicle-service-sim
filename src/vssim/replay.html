@@ -410,6 +410,7 @@ function fit() {
 new ResizeObserver(resize).observe(document.getElementById("wrap"));
 
 // hover: who is this?
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);  // names come from centre files
 const tip = document.getElementById("tip");
 const WHERE = { gate: "arriving", pay: "paying", queue: "queueing", slot: "being served" };
 canvas.addEventListener("mousemove", (e) => {
@@ -422,7 +423,7 @@ canvas.addEventListener("mousemove", (e) => {
   if (s.zone === "queue") where += ` for ${s.bay === "Advisor" ? "an advisor" : s.bay === "Inspection" ? "inspection" : "a " + s.bay.toLowerCase() + " bay"}, ${Math.round(hit.t - s.t0)} min so far`;
   if (s.zone === "slot") where = s.sub === "wait" ? "in a bay, waiting for a mechanic" : s.sub === "parts" ? "in a bay, waiting for a part" : s.st === "Advisor" ? "with an advisor" : s.st === "Inspection" ? "being inspected" : `under repair (${s.st.toLowerCase()} bay)`;
   const mood = hit.mood != null ? ` · mood ${hit.mood.toFixed(2)}` : "";
-  tip.innerHTML = `<b>#${hit.car.id}</b> ${hit.car.kind}${hit.car.booked ? " · booked" : ""}${hit.car.express ? " · express job" : ""}${mood}<br>${where}`;
+  tip.innerHTML = `<b>#${hit.car.id}</b> ${esc(hit.car.kind)}${hit.car.booked ? " · booked" : ""}${hit.car.express ? " · express job" : ""}${mood}<br>${where}`;
   tip.style.display = "block";
   tip.style.left = Math.max(0, Math.min(r.width - tip.offsetWidth - 4, e.clientX - r.left + 12)) + "px";
   tip.style.top = (y + 12) + "px";

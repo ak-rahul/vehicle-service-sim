@@ -8,7 +8,7 @@
 - **Waiting for parts.** A share of jobs stop halfway for a part (`jobs.parts_wait_share`, `times.parts_wait`). The vehicle keeps its bay; a pooled mechanic works elsewhere meanwhile.
 - **Absences.** Each member of staff can be off sick for the day (`[absences] rate`), the same people in both models and every set-up. Whoever is off is not paid.
 - **Junior mechanics.** A pool can have juniors (`juniors`, `-J`) who do express jobs only, for less pay. An express job takes whichever kind is free first.
-- Overtime stops after 24 hours. Without the cap, a day whose only mechanic was off sick never ended, and its trace grew until memory ran out.
+- Overtime ends once nothing more can happen. A day whose only mechanic was off sick used to never end, its trace growing until memory ran out; then it ran to a 24-hour cap, paying everyone else overtime to wait. The cap stays as a backstop.
 
 ### Statistics
 
@@ -24,6 +24,8 @@
 - *Find a better set-up*: choose every day, racing or OCBA.
 - *What matters*: one at a time (tornado) or all at once (Morris), with a chart of each assumption's size of effect and its spread. *Paths* shows only for Morris.
 - The sidebar collapses fully on a wide screen. It used to leave a 100 px strip behind and keep the page pushed right.
+- Juniors no longer crash the *One day* tab; the utilisation chart shows them.
+- The replay uses `st.iframe` where Streamlit has it (`components.v1.html` is deprecated), and escapes personality names from a centre file in its tooltip.
 - The third headline number reads *Queueing per visit*, so it fits on a laptop; its `?` gives the full name.
 
 ### Tests

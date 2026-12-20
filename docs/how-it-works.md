@@ -94,7 +94,7 @@ The vehicle holds a resource for the whole of its service there, and releases it
 
 **Booked customers.** On top of the walk-ins, a centre can take `per_day` bookings, spread evenly between two times. Each booked customer turns up with probability 1 − no-show (90% by default), up to Normal(0, 10) minutes early or late. Having booked, they never drive past, and with `first_in_line` they are served ahead of walk-ins at every queue. Bookings come from a random stream of their own, so adding them leaves the walk-ins exactly as they were, and `--demand` scales walk-ins only. A sweep over centre files with different caps shows how many slots a centre can promise before walk-ins start to suffer.
 
-**Closing time.** By default the day stops at the horizon and whatever is still inside is reported as *still inside*. With `--overtime`, arrivals still stop, but the staff work on until the last vehicle has left, and are paid for every minute, up to 24 hours. The cap matters only when the work can never finish: with the only mechanic off sick, a car in a bay would wait for ever.
+**Closing time.** By default the day stops at the horizon and whatever is still inside is reported as *still inside*. With `--overtime`, arrivals still stop, but the staff work on until the last vehicle has left, and are paid for every minute. If the work can never finish (the only mechanic is off sick, so a car in a bay would wait for ever), overtime ends as soon as nothing more can happen: once nothing is left to happen but waiting, the day is over and those cars are *still inside*. A 24-hour cap stays as a backstop.
 
 ## Staff rotas
 

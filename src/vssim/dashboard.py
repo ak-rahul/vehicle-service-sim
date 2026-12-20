@@ -111,7 +111,7 @@ HEADLINE = ("completion_rate", "renege_rate", "wait_entered", "net_profit")
 SHORT = {
     "wait_entered": "Queueing per visit"
 }  # headline labels that must fit a quarter of a laptop
-REPLAY_HEIGHT = 745  # pixels for the replay at first; the player then fits the frame to itself
+REPLAY_HEIGHT = 745  # pixels for the replay on a Streamlit without st.iframe; the player then fits
 SHIFT_COLUMNS = ("resource", "from", "to", "count")
 
 
@@ -760,7 +760,11 @@ def main() -> None:
             f"Seed {seed}, replayed in both models: the same cars arrive at the same moments. "
             "Press play, or drag the slider to any minute."
         )
-        components.html(replay.html(runs), height=REPLAY_HEIGHT)
+        page = replay.html(runs)
+        if hasattr(st, "iframe"):  # Streamlit 1.5x and later; sizes itself to the player
+            st.iframe(page, height="content")
+        else:
+            components.html(page, height=REPLAY_HEIGHT)
     with people:
         left, right = st.columns([3, 2])
         left.plotly_chart(charts.by_personality(runs), width="stretch")
