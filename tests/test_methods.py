@@ -217,3 +217,72 @@ class TestCli:
         assert "juniors" in capsys.readouterr().out
         with pytest.raises(SystemExit, match="beside a pool"):
             main([*argv, "-J", "1"])
+
+
+class TestDashboard:
+    @pytest.mark.slow
+    def test_new_controls_run(self) -> None:
+        from streamlit.testing.v1 import AppTest
+
+        app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=240)
+        app.run()
+        assert not app.exception, app.exception
+        app.slider(key="hours").set_value(4)
+        app.slider(key="reps").set_value(2)
+        app.number_input(key="bookings_per_day").set_value(4)
+        app.slider(key="parts_share").set_value(0.3)
+        app.slider(key="absence_rate").set_value(0.1)
+        app.run()
+        assert not app.exception, app.exception
+
+        for key, value in (
+            ("sweep_advisors", (1, 2)),
+            ("sweep_inspection", (1, 1)),
+            ("sweep_general", (4, 5)),
+            ("sweep_express", (0, 1)),
+            ("sweep_reps", 4),
+        ):
+            app.slider(key=key).set_value(value)
+        app.selectbox(key="sweep_method").set_value("ocba")
+        app.button(key="sweep_run").click().run()
+        assert not app.exception, app.exception
+        _, results = app.session_state["sweep_result"]
+        assert results["days"].sum() <= len(results) * 3  # half of 8 × 4 is the first round
+
+        app.radio(key="sens_method").set_value("morris")
+        app.slider(key="sens_paths").set_value(4)
+        app.slider(key="sens_reps").set_value(2)
+        app.button(key="sens_run").click().run()
+        assert not app.exception, app.exception
+        assert app.session_state["morris_result"].attrs["trajectories"] == 4
+
+    @pytest.mark.slow
+    def test_a_centre_file_fills_the_new_controls(self) -> None:
+        from streamlit.testing.v1 import AppTest
+
+        def page() -> None:
+            from dataclasses import replace
+
+            import streamlit as st
+
+            from vssim import params as p
+            from vssim.dashboard import _load_centre, _with_extras
+            from vssim.engine import Scenario
+
+            d = p.DEFAULT
+            params = replace(
+                d,
+                bookings=p.Bookings(per_day=6, no_show=0.2, first_in_line=False),
+                jobs=replace(d.jobs, parts_wait_share=0.25),
+                times=replace(d.times, parts_wait=p.LogNormal(60.0, 45.0)),
+                absences=p.Absences(0.05),
+            )
+            _load_centre(Scenario(params=params))
+            st.session_state["back"] = _with_extras(d, st.session_state) == params
+
+        app = AppTest.from_function(page, default_timeout=60)
+        app.run()
+        assert not app.exception, app.exception
+        assert app.session_state["back"]
+        assert app.session_state["bookings_per_day"] == 6
+        assert app.session_state["absence_rate"] == 0.05

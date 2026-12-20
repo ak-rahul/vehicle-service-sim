@@ -17,6 +17,12 @@
 - **Morris screening** (`vssim sens --morris N`): elementary effects with every assumption moving at once, so interactions show up as spread.
 - **Patience from data** (`vssim fit --seen … --gave-up …`): one patience factor, fitted by maximum likelihood to waits that ended in giving up or in being served, with a profile-likelihood interval.
 
+### Dashboard
+
+- Sidebar: juniors, and a *Bookings, parts and absences* section; a centre file fills them and *Download this centre* saves them.
+- *Find a better set-up*: choose every day, racing or OCBA.
+- *What matters*: one at a time (tornado) or all at once (Morris), with a chart of each assumption's size of effect and its spread.
+
 ### Tests
 
 - Queueing theory: an M/G/1 desk against Pollaczek–Khinchine, an M/M/3 desk against Erlang C, expected arrivals against the integral of the rate.

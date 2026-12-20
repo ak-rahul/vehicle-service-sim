@@ -611,6 +611,56 @@ def tornado(table: pd.DataFrame) -> go.Figure:
     )
 
 
+MORRIS_COLOURS = {"size": "#c98a1a", "spread": "#2a9fd0"}
+
+
+def morris(table: pd.DataFrame) -> go.Figure:
+    """Each assumption's typical effect and how much it varies, from Morris screening.
+
+    ``table`` is :func:`vssim.experiment.morris`'s output, biggest effect first.
+    """
+    kpi = KPI[table.attrs["kpi"]]
+    pct = round(100 * table.attrs["change"])
+    size = table["mu_star"].astype(float)
+    cis = table["mu_star_ci"].astype(float).fillna(0.0)
+    spread = table["sigma"].astype(float)
+    push = table["mu"].astype(float)
+    fig = go.Figure()
+    fig.add_bar(
+        name="size of effect (μ*)",
+        y=table["label"],
+        x=size,
+        orientation="h",
+        marker={"color": MORRIS_COLOURS["size"], "line": {"color": SURFACE, "width": 2}},
+        error_x={"type": "data", "array": cis, "color": INK_2, "thickness": 1.2, "width": 4},
+        customdata=[
+            [kpi.format_ci(m, c), kpi.format_delta(d)]
+            for m, c, d in zip(size, cis, push, strict=True)
+        ],
+        hovertemplate="%{y}: %{customdata[0]}, on average %{customdata[1]}<extra></extra>",
+    )
+    fig.add_bar(
+        name="spread (σ): depends on the others",
+        y=table["label"],
+        x=spread,
+        orientation="h",
+        marker={"color": MORRIS_COLOURS["spread"], "line": {"color": SURFACE, "width": 2}},
+        customdata=[[kpi.format(v)] for v in spread],
+        hovertemplate="%{y}: spread %{customdata[0]}<extra></extra>",
+    )
+    fig.update_layout(barmode="group")
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    fig.update_xaxes(
+        title_text=f"change in {kpi.label.lower()} from −{pct}% to +{pct}% ({kpi.unit or 'count'})",
+        rangemode="tozero",
+    )
+    return _style(
+        fig,
+        f"What moves {kpi.label.lower()}, with every assumption moving at once",
+        height=120 + 46 * len(table),
+    )
+
+
 # ─── Under pressure ────────────────────────────────────────────────────────────
 
 

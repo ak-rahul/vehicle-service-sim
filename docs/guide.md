@@ -264,7 +264,7 @@ Any date-time format pandas can read works. Repairs longer than a day are droppe
 
 <img src="img/dashboard.png" alt="The dashboard: a sidebar of counts and sliders, four headline numbers with their difference from DES, and the One day tab with a stacked bar of outcomes and queue traces." width="860">
 
-**The sidebar.** A centre file to upload (its values fill the sidebar), then the centre (advisors, three kinds of bay, mechanics) and the day: hours open, demand, overtime, *shifts and breaks* (a small table you can edit), the seed, and how many days to average over. *Download this centre* saves exactly what is on screen as a centre file.
+**The sidebar.** A centre file to upload (its values fill the sidebar), then the centre (advisors, three kinds of bay, mechanics, juniors) and the day: hours open, demand, overtime, *shifts and breaks* (a small table you can edit), *bookings, parts and absences* (bookings a day, no-shows, whether booked customers go first, the share of jobs waiting for parts and how long a part takes, the chance each person is off sick), the seed, and how many days to average over. *Download this centre* saves exactly what is on screen as a centre file.
 
 **The four headline numbers** are the hybrid's means over those days, each with its 95% interval. Under each is how far DES differs, coloured only when the difference is significant; `(n.s.)` marks one that is not. Hover the `?` for the DES figure.
 
@@ -276,8 +276,8 @@ Any date-time format pandas can read works. Repairs longer than a day are droppe
 | _The customers_ | outcomes for each personality, and every hybrid customer's mood on arrival against their mood on leaving |
 | _Across N days_ | mean waits, resource utilisation and money for both models, with intervals, and the full table |
 | _Under pressure_ | both models as demand rises (below) |
-| _Find a better set-up_ | the sweep (below), racing by default |
-| _What matters_ | the sensitivity analysis (below), as a tornado chart |
+| _Find a better set-up_ | the sweep (below): every day, racing (the default) or OCBA |
+| _What matters_ | the sensitivity analysis (below): one at a time as a tornado chart, or all at once (Morris) to show interactions |
 | _Data_ | downloads: both models' visits and queue traces, and the comparison table |
 
 Every chart has hover detail. Results are cached, so moving a slider back is instant.

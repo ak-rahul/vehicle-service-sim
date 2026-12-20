@@ -23,10 +23,13 @@ from vssim import params as p
 from vssim.engine import MODEL_NAMES, MODELS, Run, Scenario, simulate
 from vssim.experiment import (
     DEMANDS,
+    METHODS,
     OBJECTIVES,
+    Method,
     compare,
     facility_of,
     grid,
+    morris,
     sensitivity,
     stress,
     sweep,
@@ -85,6 +88,19 @@ LIMITS: dict[str, tuple[float, float]] = {
     "juniors": (0, 12),
     "hours": (2, 24),
     "demand": (0.25, 3.0),
+    "bookings_per_day": (0, 40),
+    "bookings_no_show": (0.0, 0.5),
+    "parts_share": (0.0, 0.5),
+    "parts_wait": (10, 480),
+    "absence_rate": (0.0, 0.3),
+}
+# Sidebar widgets for settings that live in Params, read from a Params here...
+EXTRAS: dict[str, Callable[[p.Params], float]] = {
+    "bookings_per_day": lambda q: q.bookings.per_day,
+    "bookings_no_show": lambda q: q.bookings.no_show,
+    "parts_share": lambda q: q.jobs.parts_wait_share,
+    "parts_wait": lambda q: q.times.parts_wait.mean,
+    "absence_rate": lambda q: q.absences.rate,
 }
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -124,6 +140,27 @@ def _fit(key: str, value: float) -> float:
     return min(high, max(low, value))
 
 
+def _with_extras(params: p.Params, state: Any) -> p.Params:
+    """...and written back into one here."""
+    parts = params.times.parts_wait
+    wait = float(state["parts_wait"])
+    return replace(
+        params,
+        bookings=replace(
+            params.bookings,
+            per_day=int(state["bookings_per_day"]),
+            no_show=float(state["bookings_no_show"]),
+            first_in_line=bool(state["bookings_first"]),
+        ),
+        jobs=replace(params.jobs, parts_wait_share=float(state["parts_share"])),
+        times=replace(
+            params.times,
+            parts_wait=parts if wait == parts.mean else parts.scaled(wait / parts.mean),
+        ),
+        absences=replace(params.absences, rate=float(state["absence_rate"])),
+    )
+
+
 def _load_centre(scenario: Scenario) -> list[str]:
     """Put a centre file's values into the sidebar's widgets.
 
@@ -134,12 +171,15 @@ def _load_centre(scenario: Scenario) -> list[str]:
     wanted: dict[str, float] = {key: getattr(f, key) or 0 for key in FACILITY_KEYS}
     wanted["hours"] = scenario.horizon / 60
     wanted["demand"] = scenario.demand
+    wanted.update({key: get(scenario.params) for key, get in EXTRAS.items()})
     changed = []
     for key, value in wanted.items():
-        fitted = _fit(key, round(value) if key != "demand" else value)
+        whole = isinstance(LIMITS[key][0], int)
+        fitted = _fit(key, round(value) if whole else value)
         if fitted != value:
             changed.append(f"{key.replace('_', ' ')} {value:g} → {fitted:g}")
-        st.session_state[key] = int(fitted) if key != "demand" else float(fitted)
+        st.session_state[key] = int(fitted) if whole else float(fitted)
+    st.session_state["bookings_first"] = scenario.params.bookings.first_in_line
     st.session_state["overtime"] = scenario.overtime
     st.session_state["shift_rows"] = _shift_table(scenario.shifts)
     st.session_state.pop("shifts", None)  # the editor's own edits belong to the old table
@@ -197,6 +237,9 @@ def _sidebar() -> tuple[Scenario, int, int]:
     st.session_state.setdefault("params", p.DEFAULT)
     st.session_state.setdefault("hours", int(p.HORIZON // 60))
     st.session_state.setdefault("demand", 1.0)
+    for key, get in EXTRAS.items():
+        st.session_state.setdefault(key, get(st.session_state["params"]))
+    st.session_state.setdefault("bookings_first", st.session_state["params"].bookings.first_in_line)
 
     with st.sidebar:
         _centre_file()
@@ -284,6 +327,58 @@ def _sidebar() -> tuple[Scenario, int, int]:
                     ),
                 },
             )
+        with st.expander("Bookings, parts and absences"):
+            left, right = st.columns(2)
+            left.number_input(
+                "Bookings a day",
+                *_ints("bookings_per_day"),
+                key="bookings_per_day",
+                help="Booked customers on top of walk-ins, spread over the day. "
+                "They never drive past a queue.",
+            )
+            booked = bool(st.session_state["bookings_per_day"])
+            right.slider(
+                "No-shows",
+                *LIMITS["bookings_no_show"],
+                step=0.05,
+                key="bookings_no_show",
+                format="%.2f",
+                disabled=not booked,
+                help="The share of bookings that never turn up.",
+            )
+            st.toggle(
+                "Booked customers go first",
+                key="bookings_first",
+                disabled=not booked,
+                help="Served ahead of walk-ins at every queue.",
+            )
+            left, right = st.columns(2)
+            left.slider(
+                "Jobs waiting for parts",
+                *LIMITS["parts_share"],
+                step=0.05,
+                key="parts_share",
+                format="%.2f",
+                help="The share of jobs that stop halfway for a part not in stock. "
+                "The car keeps its bay; a pooled mechanic works elsewhere meanwhile.",
+            )
+            right.slider(
+                "Part takes (min)",
+                *_ints("parts_wait"),
+                step=10,
+                key="parts_wait",
+                disabled=not st.session_state["parts_share"],
+                help="How long a part takes to arrive, on average.",
+            )
+            st.slider(
+                "Off sick",
+                *LIMITS["absence_rate"],
+                step=0.01,
+                key="absence_rate",
+                format="%.2f",
+                help="The chance each member of staff is off for the day. "
+                "Both models lose the same people; nobody off is paid.",
+            )
         seed = int(
             st.number_input(
                 "Seed", 0, 2**31 - 1, p.SEED, help="Same seed, same day. Both models share it."
@@ -304,7 +399,8 @@ def _sidebar() -> tuple[Scenario, int, int]:
     if not counts["mechanics"]:
         counts["juniors"] = 0  # juniors work beside a pool; with none they are not there
     facility = facility_of(counts)
-    scenario = Scenario(facility, hours * 60.0, demand, overtime, params=st.session_state["params"])
+    params = _with_extras(st.session_state["params"], st.session_state)
+    scenario = Scenario(facility, hours * 60.0, demand, overtime, params=params)
     try:
         scenario = replace(scenario, shifts=_shifts(rows))
     except ValueError as exc:
@@ -353,6 +449,9 @@ def _comparison_table(rec: dict[str, dict[str, float]]) -> pd.DataFrame:
     )
 
 
+SWEEP_METHODS = {"full": "Every day", "race": "Race", "ocba": "OCBA"}
+
+
 def _search(scenario: Scenario, seed: int) -> None:
     st.markdown(
         "Try every combination of the counts below over the same days, and rank them. "
@@ -378,12 +477,14 @@ def _search(scenario: Scenario, seed: int) -> None:
         )
         model = row[1].selectbox("Model", MODELS, index=1, format_func=MODEL_NAMES.__getitem__)
         reps = row[2].slider("Days per facility", 2, 30, 6, key="sweep_reps")
-        race = row[3].toggle(
-            "Race",
-            True,
-            key="sweep_race",
-            help="Give every set-up a few days, drop those clearly worse than the leader, "
-            "and spend the rest on the close calls. Much faster on a big grid.",
+        method: Method = row[3].selectbox(
+            "Spend the days",
+            METHODS,
+            index=METHODS.index("race"),
+            format_func=SWEEP_METHODS.__getitem__,
+            key="sweep_method",
+            help="Every day: every set-up gets them all. Race: drop set-ups clearly worse than "
+            "the leader as you go. OCBA: half the days, spent on the closest calls.",
         )
         go = st.form_submit_button("Search", type="primary", width="stretch", key="sweep_run")
 
@@ -399,7 +500,7 @@ def _search(scenario: Scenario, seed: int) -> None:
                 bar.progress(done / total, f"{done} of {total} facility-days")
 
             results = sweep(
-                candidates, model, scenario, seed, reps, objective, progress=tick, screen=race
+                candidates, model, scenario, seed, reps, objective, progress=tick, method=method
             )
         except ValueError as exc:
             st.error(str(exc))
@@ -459,6 +560,25 @@ def _what_matters(scenario: Scenario, seed: int) -> None:
         "same days, and see which ones the answer hangs on. Those are the ones worth measuring."
     )
     with st.form("sens_form"):
+        top = st.columns([3, 1])
+        how = top[0].radio(
+            "How",
+            ("tornado", "morris"),
+            format_func={
+                "tornado": "One at a time",
+                "morris": "All at once (Morris): shows interactions",
+            }.__getitem__,
+            horizontal=True,
+            key="sens_method",
+        )
+        paths = top[1].slider(
+            "Paths",
+            4,
+            30,
+            8,
+            key="sens_paths",
+            help="Morris only: random walks through the assumptions. More paths, firmer answers.",
+        )
         c = st.columns(4)
         objective = c[0].selectbox(
             "Watch", list(OBJECTIVES), format_func=lambda o: OBJECTIVES[o].label, key="sens_kpi"
@@ -473,23 +593,38 @@ def _what_matters(scenario: Scenario, seed: int) -> None:
         bar = st.progress(0.0, "Turning the knobs…")
 
         def tick(done: int, total: int) -> None:
-            bar.progress(done / total, f"{done} of {total} variants")
+            bar.progress(done / total, f"{done} of {total} runs")
 
         kpi = OBJECTIVES[objective].kpi
-        st.session_state["sens_result"] = sensitivity(
-            scenario, model, kpi, change, seed, reps, progress=tick
-        )
+        if how == "morris":
+            st.session_state["morris_result"] = morris(
+                scenario, model, kpi, change, seed, reps, paths, progress=tick
+            )
+        else:
+            st.session_state["sens_result"] = sensitivity(
+                scenario, model, kpi, change, seed, reps, progress=tick
+            )
+        st.session_state["sens_shown"] = how
         bar.empty()
-    if "sens_result" not in st.session_state:
-        return
-    table: pd.DataFrame = st.session_state["sens_result"]
-    k = KPI[table.attrs["kpi"]]
-    st.markdown(f"{k.label} as assumed: **{k.format(table.attrs['base'])}**")
-    st.plotly_chart(charts.tornado(table), width="stretch")
-    st.caption(
-        "Bars are paired differences from the base case, with 95% intervals. "
-        "One assumption moves at a time; effects that interact are not captured."
-    )
+    shown = st.session_state.get("sens_shown")
+    if shown == "morris":
+        table: pd.DataFrame = st.session_state["morris_result"]
+        st.plotly_chart(charts.morris(table), width="stretch")
+        st.caption(
+            f"Every assumption moves at once along {table.attrs['trajectories']} random paths. "
+            "Amber: how much each one moves the result, typically, with a 95% interval. "
+            "Blue: how much that varies with the others. Blue as long as amber means it "
+            "interacts with them: measure it together with the ones it depends on."
+        )
+    elif shown == "tornado":
+        table = st.session_state["sens_result"]
+        k = KPI[table.attrs["kpi"]]
+        st.markdown(f"{k.label} as assumed: **{k.format(table.attrs['base'])}**")
+        st.plotly_chart(charts.tornado(table), width="stretch")
+        st.caption(
+            "Bars are paired differences from the base case, with 95% intervals. "
+            "One assumption moves at a time; for interactions, choose *All at once*."
+        )
 
 
 STRESS_SHOWN = ("completion_rate", "balk_rate", "renege_rate", "wait_entered")
