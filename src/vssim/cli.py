@@ -561,17 +561,16 @@ def cmd_app(args: argparse.Namespace) -> int:
 
     from vssim import dashboard
 
-    theme = [f"--{key}={value}" for key, value in dashboard.THEME.items()]
+    settings = [f"--{key}={value}" for key, value in dashboard.SETTINGS.items()]
     command = [
         sys.executable,
         "-m",
         "streamlit",
         "run",
         dashboard.__file__,
-        *theme,
+        *settings,
         f"--server.port={args.port}",
         f"--server.headless={str(args.headless).lower()}",
-        "--browser.gatherUsageStats=false",
     ]
     try:
         return subprocess.call(command)

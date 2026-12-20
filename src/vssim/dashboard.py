@@ -33,22 +33,37 @@ from vssim.experiment import (
 )
 from vssim.kpis import KPI, KPIS
 
-THEME = {
+# Also in .streamlit/config.toml, for `streamlit run app.py`; `vssim app` passes
+# them on the command line. A comment, not a docstring: with magic on, Streamlit
+# would print a bare string in the page script onto the page.
+SETTINGS = {
     "theme.base": "dark",
     "theme.primaryColor": "#e2643a",
     "theme.backgroundColor": "#0b0e15",
     "theme.secondaryBackgroundColor": "#11151f",
     "theme.textColor": "#ece6d8",
+    "theme.font": "sans serif",
+    "browser.gatherUsageStats": "false",
+    "runner.magicEnabled": "false",
+    "client.toolbarMode": "minimal",
 }
-"""Also in ``.streamlit/config.toml``; ``vssim app`` passes it on the command line."""
 
 CSS = """
 <style>
   .block-container { padding-top: 2.2rem; max-width: 1400px; }
   h1, h1 span { font-family: Georgia, "Times New Roman", serif !important; font-style: italic; font-weight: 400 !important; }
   .lede { color: #9aa0ab; font-style: italic; margin-top: -0.6rem; }
-  [data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; }
-  section[data-testid="stSidebar"] { min-width: 410px; }
+  [data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; font-size: clamp(1.5rem, 2.4vw, 2.25rem); }
+  /* side-by-side charts: one under the other when each would be squeezed */
+  [data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] [data-testid="stPlotlyChart"]) { flex-wrap: wrap; }
+  [data-testid="stColumn"]:has([data-testid="stPlotlyChart"]) { min-width: min(360px, 100%); }
+  /* the four headline tiles: two to a row when four would not fit */
+  .st-key-headline [data-testid="stHorizontalBlock"] { flex-wrap: wrap; row-gap: 1rem; }
+  .st-key-headline [data-testid="stColumn"] { flex: 1 1 200px !important; min-width: 200px; }
+  /* wide enough for the shift table on a big screen; Streamlit's own width elsewhere */
+  @media (min-width: 1200px) {
+    section[data-testid="stSidebar"] { min-width: 400px; }
+  }
 </style>
 """
 
@@ -142,20 +157,23 @@ def _sidebar() -> tuple[Scenario, int, int]:
     with st.sidebar:
         _centre_file()
         st.markdown("### The centre")
-        c1, c2 = st.columns(2)
-        c1.number_input("Advisors", 1, 12, key="advisors", help="Desks booking vehicles in.")
-        c2.number_input(
-            "Inspection", 1, 12, key="inspection_bays", help="Bays for the first inspection."
+        # one row per pair, so a narrow screen stacks them in reading order
+        left, right = st.columns(2)
+        left.number_input("Advisors", 1, 12, key="advisors", help="Desks booking vehicles in.")
+        right.number_input(
+            "Inspection bays", 1, 12, key="inspection_bays", help="Bays for the first inspection."
         )
-        c1.number_input("General bays", 1, 30, key="general_bays", help="Bays for full repairs.")
-        c2.number_input(
+        left, right = st.columns(2)
+        left.number_input("General bays", 1, 30, key="general_bays", help="Bays for full repairs.")
+        right.number_input(
             "Express bays",
             0,
             12,
             key="express_bays",
             help="Bays for small jobs. With none, small jobs queue for a general bay.",
         )
-        c1.number_input(
+        left, _ = st.columns(2)
+        left.number_input(
             "Mechanics",
             0,
             40,
@@ -198,16 +216,14 @@ def _sidebar() -> tuple[Scenario, int, int]:
                 width="stretch",
                 column_config={
                     "resource": st.column_config.SelectboxColumn(
-                        "Who", options=list(p.RESOURCES), required=True, width=110
+                        "Who", options=list(p.RESOURCES), required=True
                     ),
                     "from": st.column_config.NumberColumn(
-                        "From", min_value=0.0, step=0.5, width=60, help="hour"
+                        "From", min_value=0.0, step=0.5, help="hour"
                     ),
-                    "to": st.column_config.NumberColumn(
-                        "To", min_value=0.0, step=0.5, width=60, help="hour"
-                    ),
+                    "to": st.column_config.NumberColumn("To", min_value=0.0, step=0.5, help="hour"),
                     "count": st.column_config.NumberColumn(
-                        "On", min_value=0, step=1, width=56, help="how many on duty"
+                        "On", min_value=0, step=1, help="how many on duty"
                     ),
                 },
             )
@@ -508,8 +524,9 @@ def main() -> None:
         table = _across_days(scenario, seed, reps)
     rec: dict[str, dict[str, float]] = table.to_dict("index")  # type: ignore[assignment]
 
-    for column, key in zip(st.columns(4), HEADLINE, strict=True):
-        _tile(column, key, rec[key], reps)
+    with st.container(key="headline"):
+        for column, key in zip(st.columns(4), HEADLINE, strict=True):
+            _tile(column, key, rec[key], reps)
     st.caption(
         f"{scenario.facility.label()} · {scenario.horizon / 60:g} hours · demand ×{scenario.demand:g} · "
         + (f"{len(scenario.shifts)} shift change(s) · " if scenario.shifts else "")

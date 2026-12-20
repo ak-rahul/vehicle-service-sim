@@ -42,6 +42,7 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 
 - `vssim` command: `app`, `day`, `compare`, `stress`, `sweep`, `sens`, `config`, `fit`, `plate`, with short flags.
 - A rebuilt dashboard: headline numbers with intervals, seven tabs, a sweep that can apply its result, CSV downloads.
+- The dashboard holds its layout at any width: the sidebar is wide only on big screens, its inputs stack in reading order on a phone, the headline tiles go two to a row instead of truncating, and side-by-side charts stack when either would be squeezed. Chart legends sit under the title and grow downwards, so they never cover it. Streamlit's magic is off, so no stray string in the page script can be printed onto the page, and `vssim app` and `.streamlit/config.toml` use the same settings (a test keeps them in step).
 - Printed plates of a day, for reports and the README.
 
 ### The project

@@ -281,3 +281,34 @@ def test_dashboard_renders() -> None:
     app.button(key="stress_run").click().run()
     assert not app.exception, app.exception
     assert sorted(app.session_state["stress_result"]["demand"].unique()) == [0.5, 2.0]
+
+
+def test_app_settings_match_the_config_file() -> None:
+    """`vssim app` and `streamlit run app.py` must start the same dashboard."""
+    import tomllib
+
+    from vssim.dashboard import SETTINGS
+
+    root = Path(__file__).parents[1]
+    config = tomllib.loads((root / ".streamlit" / "config.toml").read_text(encoding="utf-8"))
+    flat = {
+        f"{section}.{key}": str(value).lower() if isinstance(value, bool) else str(value)
+        for section, values in config.items()
+        for key, value in values.items()
+    }
+    assert flat == SETTINGS
+
+
+def test_page_script_prints_nothing_by_accident() -> None:
+    """With Streamlit's magic, a bare string in the page script lands on the page."""
+    import ast
+
+    from vssim import dashboard
+
+    tree = ast.parse(Path(dashboard.__file__).read_text(encoding="utf-8"))
+    strays = [
+        node.lineno
+        for node in tree.body[1:]  # the module docstring is the one string allowed
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+    ]
+    assert strays == []

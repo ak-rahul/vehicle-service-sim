@@ -51,6 +51,10 @@ PERSONALITY_RAMP = {
 TURN_COLOURS = {"low": "#2a9fd0", "high": "#c98a1a"}
 
 
+PERSONALITY_SYMBOLS = ("circle", "diamond", "square", "triangle-up")
+"""A second cue beside the ramp's lightness, which is close between neighbours."""
+
+
 def personality_colours(params: p.Params) -> dict[str, str]:
     names = params.customers.names
     return dict(zip(names, PERSONALITY_RAMP[len(names)], strict=True))
@@ -59,21 +63,52 @@ def personality_colours(params: p.Params) -> dict[str, str]:
 FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
 
 
-def _style(fig: go.Figure, title: str = "", height: int = 380, legend: bool = True) -> go.Figure:
+TITLE_BAND = 36
+"""Pixels at the top for a chart's title."""
+LEGEND_BAND = 26
+"""Pixels for one row of legend, just under the title."""
+PANEL_BAND = 22
+"""Pixels for the title of the first panel in a chart made of panels."""
+
+
+def _style(
+    fig: go.Figure,
+    title: str = "",
+    height: int = 380,
+    legend: bool = True,
+    panels: bool = False,
+) -> go.Figure:
+    """The dashboard's look, and a layout that holds at any width.
+
+    The title sits at the top left and the legend starts on the line below it,
+    so a legend that wraps in a narrow column grows downwards, pushing the plot
+    down (plotly widens the top margin), never up into the title.
+    """
+    top = (TITLE_BAND if title else 12) + (LEGEND_BAND if legend else 0)
     fig.update_layout(
-        title={"text": title, "x": 0, "xanchor": "left", "font": {"size": 15, "color": INK}},
+        title={
+            "text": title,
+            "x": 0,
+            "xanchor": "left",
+            "yref": "container",
+            "y": 1,
+            "yanchor": "top",
+            "pad": {"t": 12},
+            "font": {"size": 15, "color": INK},
+        },
         height=height,
         paper_bgcolor=SURFACE,
         plot_bgcolor=SURFACE,
         font={"family": FONT, "color": INK_2, "size": 12},
-        margin={"l": 8, "r": 16, "t": 48 if title else 16, "b": 8},
+        margin={"l": 8, "r": 16, "t": top + (PANEL_BAND if panels else 0), "b": 8},
         showlegend=legend,
         legend={
             "orientation": "h",
-            "yanchor": "bottom",
-            "y": 1.0,
-            "xanchor": "right",
-            "x": 1,
+            "yref": "container",
+            "yanchor": "top",
+            "y": 1 - (TITLE_BAND if title else 8) / height,
+            "xanchor": "left",
+            "x": 0,
             "font": {"color": INK_2},
             "bgcolor": "rgba(0,0,0,0)",
             "traceorder": "normal",
@@ -153,7 +188,7 @@ def queues(runs: Sequence[Run]) -> go.Figure:
     fig.update_xaxes(title_text="hours since opening", row=len(stages), col=1)
     fig.update_annotations(font={"color": INK_2, "size": 12}, x=0, xanchor="left")
     fig.update_layout(hovermode="x unified")
-    return _style(fig, "Queues through the day", height=150 + 130 * len(stages))
+    return _style(fig, "Queues through the day", height=150 + 130 * len(stages), panels=True)
 
 
 def waits(runs: Sequence[Run]) -> go.Figure:
@@ -287,8 +322,7 @@ def by_personality(runs: Sequence[Run]) -> go.Figure:
         rows=1,
         cols=len(runs),
         shared_yaxes=True,
-        subplot_titles=[r.name for r in runs],
-        horizontal_spacing=0.04,
+        horizontal_spacing=0.1,
     )
     for col, run in enumerate(runs, start=1):
         share = (
@@ -312,19 +346,29 @@ def by_personality(runs: Sequence[Run]) -> go.Figure:
                 marker={"color": OUTCOME_COLOURS[outcome], "line": {"color": SURFACE, "width": 2}},
                 text=[f"{v:.0f}%" if v >= 8 else "" for v in share[outcome]],
                 textposition="inside",
+                textangle=0,
                 insidetextanchor="middle",
                 textfont={"color": "#ffffff"},
                 hovertemplate=f"{run.name} · %{{y}} · {OUTCOME_LABELS[outcome]}: %{{x:.1f}}%<extra></extra>",
             )
-    fig.update_layout(barmode="stack")
+    fig.update_layout(barmode="stack", uniformtext={"minsize": 10, "mode": "hide"})
     fig.update_yaxes(autorange="reversed", showgrid=False)
-    fig.update_xaxes(range=[0, 100], title_text="% of that personality's arrivals")
-    fig.update_annotations(font={"color": INK, "size": 13})
-    _style(fig, "Who walked out", height=340)
-    fig.update_layout(
-        legend={"yanchor": "top", "y": -0.28, "xanchor": "left", "x": 0}, margin={"b": 40}
-    )
-    return fig
+    for col, run in enumerate(runs, start=1):
+        # the model's name under its panel: above, it would meet a wrapped legend
+        fig.update_xaxes(range=[0, 100], title_text=f"{run.name}: % of arrivals", row=1, col=col)
+        came = run.visits["personality"].value_counts()
+        for name in run.params.customers.names:
+            if not came.get(name, 0):  # an empty row would read as a missing bar
+                fig.add_annotation(
+                    row=1,
+                    col=col,
+                    x=50,
+                    y=name,
+                    text="none arrived",
+                    showarrow=False,
+                    font={"color": INK_2, "size": 11},
+                )
+    return _style(fig, "Who walked out", height=340)
 
 
 def moods(run: Run) -> go.Figure:
@@ -333,7 +377,7 @@ def moods(run: Run) -> go.Figure:
     v = run.visits.dropna(subset=["mood_start", "mood_end"])
     colours = personality_colours(run.params)
     upset = run.params.customers.upset_below
-    for name in run.params.customers.names:
+    for name, symbol in zip(run.params.customers.names, PERSONALITY_SYMBOLS, strict=False):
         sub = v[v["personality"] == name]
         fig.add_scatter(
             x=sub["mood_start"],
@@ -342,6 +386,7 @@ def moods(run: Run) -> go.Figure:
             name=name,
             marker={
                 "color": colours[name],
+                "symbol": symbol,
                 "size": 8,
                 "opacity": 0.85,
                 "line": {"color": SURFACE, "width": 1},
@@ -399,13 +444,9 @@ def hourly(runs: Sequence[Run]) -> go.Figure:
             hovertemplate=f"{run.name} · hour %{{x}}: %{{y}} completed<extra></extra>",
         )
     fig.add_vline(x=runs[0].horizon / 60 - 0.5, line={"color": INK_2, "width": 1, "dash": "dot"})
-    fig.update_xaxes(title_text="hour since opening", dtick=1)
+    fig.update_xaxes(title_text="hour since opening", tickformat="d")
     fig.update_yaxes(title_text="vehicles")
-    _style(fig, "Arrivals and completions by the hour", height=380)
-    fig.update_layout(  # below the plot: the title needs the width in a narrow column
-        legend={"yanchor": "top", "y": -0.3, "xanchor": "left", "x": 0}, margin={"b": 40}
-    )
-    return fig
+    return _style(fig, "Arrivals and completions by the hour", height=380)
 
 
 # ─── The sweep ─────────────────────────────────────────────────────────────────
