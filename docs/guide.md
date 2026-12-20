@@ -273,6 +273,7 @@ Any date-time format pandas can read works. Repairs longer than a day are droppe
 | tab | what it shows |
 | --- | --- |
 | _One day_ | where every arrival ended up, the four queues minute by minute, arrivals and completions by the hour, and each stage's waits |
+| _Watch the day_ | the same day replayed as an animation, DES above and hybrid below: cars queue, take desks and bays, sour (hybrid) and leave. Play, pause, change speed or drag to any minute; hover a car to see who it is and what it is waiting for |
 | _The customers_ | outcomes for each personality, and every hybrid customer's mood on arrival against their mood on leaving |
 | _Across N days_ | mean waits, resource utilisation and money for both models, with intervals, and the full table |
 | _Under pressure_ | both models as demand rises (below) |
@@ -281,6 +282,12 @@ Any date-time format pandas can read works. Repairs longer than a day are droppe
 | _Data_ | downloads: both models' visits and queue traces, and the comparison table |
 
 Every chart has hover detail. Results are cached, so moving a slider back is instant.
+
+### Watch the day
+
+<img src="img/replay.png" alt="The Watch the day tab five hours into the day: DES above, hybrid below, each a row of advisor desks, inspection bays and repair bays with cars as dots in the bays and two waiting in front, and running totals of served, drove past, gave up and money taken." width="860">
+
+Each dot is a car. DES cars are blue; hybrid cars start cream and redden as their mood drops, so you can watch a queue turn and someone give up. A hollow dot is a car in a bay waiting for a mechanic, an amber ring one waiting for a part, a white ring a booked customer. On a narrow screen the arrive and pay columns fold away and the totals move under each lane's name. The player runs in your browser, so playing, pausing and dragging never rerun the simulation; change a setting in the sidebar and the next replay follows it.
 
 ---
 
@@ -325,7 +332,7 @@ Three things to keep in mind:
 
 `vssim stress`, or the dashboard's *Under pressure* tab, runs both models at several demand levels over the same days, and shows each KPI against demand with 95% bands.
 
-On a quiet day nobody waits, so it hardly matters how customers feel about waiting: the two models agree. As demand rises they part company, not on how many vehicles get done (the bays decide that) but on how the rest are lost. In the plain queue they see the line and drive past; with moods, they join and give up. On the default centre the gap is small at ×1, clear by ×1.5, and steady from ×2.
+On a quiet day nobody waits, so it hardly matters how customers feel about waiting: the two models agree. As demand rises they part company, not on how many vehicles get done (the bays decide that) but on how the rest are lost. In the plain queue they see the line and drive past; with moods, they join and give up. On the default centre (20 days per level) the two already differ at ×1, where about 5 points more customers give up with moods, and the gap keeps widening: by ×3 DES turns away 12 points more at the gate and the hybrid loses 14 points more in the queue, while completions stay within a point of each other from ×1.5.
 
 Use it to decide whether the choice of model matters for *your* centre. If your days sit where the lines overlap, either model will do. If they sit where the lines part, which model you trust changes what you would expect to see, and patience is worth measuring.
 

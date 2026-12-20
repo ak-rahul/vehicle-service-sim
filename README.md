@@ -10,7 +10,7 @@
 
 <br>
 
-<img src="docs/img/plate.png" alt="Two panels, DES and Hybrid. Each of the day's 24 vehicles is a thread from arrival to departure: green ending in a dot for served, red ending in a bar for gave up. Shaded columns mark the morning and lunch rushes; the last two hours are hatched, taking no new vehicles." width="860">
+<img src="docs/img/plate.png" alt="Two panels, DES and Hybrid. Each of the day's 24 vehicles is a thread from arrival to departure: green ending in a dot for served, plum ending in a bar for gave up, grey running to the close for still inside. Shaded columns mark the morning and lunch rushes; the last two hours are hatched, taking no new vehicles." width="860">
 
 _Plate I. The same ten hours, twice, at a centre that is busy but coping.
 On quiet days the two models agree; push demand up and they part company._
@@ -32,7 +32,8 @@ On quiet days the two models agree; push demand up and they part company._
 |                       [_your own centre_](docs/guide.md#your-own-centre) | one small file: shifts, breaks, mechanics, prices; or fitted to your job cards |
 |                       [_a better set-up_](docs/guide.md#find-a-better-set-up) | every combination of staff and bays, raced, contenders flagged       |
 |                                     [_what matters_](docs/guide.md#what-matters) | each assumption turned up and down, to see which ones the answer hangs on |
-|                                     [_the dashboard_](docs/guide.md#the-dashboard) | seven tabs, every chart interactive, every number downloadable         |
+|                                     [_the dashboard_](docs/guide.md#the-dashboard) | eight tabs, every chart interactive, every number downloadable        |
+|                                 [_watch the day_](docs/guide.md#watch-the-day) | the day replayed as an animation, both models at once, cars souring as they wait |
 |                                       [_a printed plate_](docs/guide.md#plates) | one day as a picture, like the one above                              |
 
 <sub>[_the guide_](docs/guide.md): every command and what the numbers mean &nbsp;·&nbsp; [_how it works_](docs/how-it-works.md): the model, the maths, the code &nbsp;·&nbsp; [_the audit_](docs/audit.md): what was wrong, and what changed</sub>

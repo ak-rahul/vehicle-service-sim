@@ -104,6 +104,8 @@ A **shift** changes how many of one resource are on duty between two times. SimP
 
 Queue lengths, utilisation and the balking decision count customers only, never staff requests; utilisation is busy time over on-duty time. Wages are paid per unit-hour on duty, from the rota. An express job goes to a general bay while no express bay is staffed, judged when it reaches the bays, not when it arrives. A unit freed at the very instant a customer's patience runs out serves that customer. After closing, with overtime, the centre's own counts apply until the last vehicle leaves.
 
+**The replay.** Every move a vehicle makes is logged as it happens: `Run.events` has one row per move (arrived, queueing or served at each stage, waiting for a mechanic or a part, paying, and how it left), with the customer's mood at that moment. Logging draws no random numbers, so it changes nothing else. The dashboard's *Watch the day* tab hands both models' logs to a small canvas player in the browser ([`replay.py`](../src/vssim/replay.py), [`replay.html`](../src/vssim/replay.html)), which animates them without rerunning anything: a mood between two moves is filled in exponentially, as it decays.
+
 ## Customers and their moods
 
 Every customer has a personality, drawn on arrival:
@@ -292,6 +294,7 @@ src/vssim/
   kpis.py         the KPI definitions, their units and formats, kpis(run)
   experiment.py   replicate(), compare(), stress(), grid(), sweep() (full, racing, OCBA), sensitivity(), morris(), interval() with control variates
   charts.py       the dashboard's Plotly figures and palette
+  replay.py       the day as data for the animated replay; replay.html, the canvas player
   plate.py        the printed plate (Matplotlib)
   dashboard.py    the Streamlit app
   cli.py          the vssim command

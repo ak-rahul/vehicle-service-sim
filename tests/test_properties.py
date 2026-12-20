@@ -95,6 +95,17 @@ def test_every_day_balances_its_books(scenario: Scenario, seed: int) -> None:
             busy, on = run.trace[f"busy_{stage}"], run.trace[f"on_{stage}"]
             assert (busy >= 0).all() and (busy <= on).all()  # nobody works who is not there
         assert k["wages"] >= 0
+        # the replay's log tells the same story as the visits
+        events = run.events
+        assert (events.groupby("vehicle")["time"].diff().dropna() >= 0).all()
+        first = events.groupby("vehicle")["state"].first()
+        assert (first == "arrive").all() and len(first) == len(v)
+        last = events.groupby("vehicle")["state"].last().reindex(v["vehicle"]).to_numpy()
+        ends = {"completed": "done", "balked": "balk", "reneged": "renege"}
+        for outcome, state in zip(v["outcome"], last, strict=True):
+            assert state == ends.get(outcome, state) and (outcome in ends) == (
+                state in ends.values()
+            )
     des, hyb = runs
     # common random numbers: the same vehicles turn up in both models
     assert des.visits["arrived"].tolist() == hyb.visits["arrived"].tolist()

@@ -205,9 +205,15 @@ class Centre:
         of either kind is counted once, in the mechanics' queue."""
         self.inside = 0
         self.arrived = 0
+        self.log: list[tuple[int, float, str, float | None]] = []
+        """Every move each vehicle made: (vehicle, time, state, mood), for the replay."""
         self.doors_closed = False
         self.empty = env.event()
         """Fires once the doors are closed and the last vehicle has left."""
+
+    def note(self, visit: Visit, customer: Customer, state: str) -> None:
+        """Record that ``visit`` moved to ``state`` now. Draws nothing random."""
+        self.log.append((visit.vehicle, self.env.now, state, customer.mood))
 
     def bay_for(self, job: Job) -> str:
         """Express jobs go to an express bay when one is staffed, otherwise to a general bay."""
@@ -312,6 +318,18 @@ class Run:
     ``busy_`` and units on duty ``on_``."""
     absent: dict[str, int] = field(default_factory=dict)
     """Staff off sick that day, by resource."""
+    log: tuple[tuple[int, float, str, float | None], ...] = field(default=(), repr=False)
+    """Every move each vehicle made, in order: see :attr:`events`."""
+
+    @property
+    def events(self) -> pd.DataFrame:
+        """One row per move: ``vehicle``, ``time``, ``state`` and the customer's
+        ``mood`` at that moment (None under DES). States, in the order a vehicle
+        meets them: ``arrive``; ``balk``; ``q:<stage>`` queueing and ``s:<stage>``
+        served at Advisor, Inspection, General or Express; in a bay with a
+        mechanics' pool, ``wait`` for a mechanic and ``work``; ``parts`` waiting
+        for a part, then ``work`` again; ``renege``; ``pay``; ``done``."""
+        return pd.DataFrame(list(self.log), columns=["vehicle", "time", "state", "mood"])
 
     @property
     def name(self) -> str:
@@ -372,8 +390,10 @@ def _vehicle(
         visit.left = env.now
         visit.mood_end = customer.mood
 
+    centre.note(visit, customer, "arrive")
     if not job.booked and customer.balks(centre.bay_queue()):
         leave("balked")
+        centre.note(visit, customer, "balk")
         return
 
     centre.enter()
@@ -387,11 +407,14 @@ def _vehicle(
                 stage = centre.bay_for(job)
             visit.stage = stage
             resource = centre.resources[stage]
+            centre.note(visit, customer, f"q:{stage}")
             request, wait = yield from _queue(env, resource, customer, visit)
             if request is None:
                 visit.gave_up_after = wait
                 leave("reneged")
+                centre.note(visit, customer, "renege")
                 return
+            centre.note(visit, customer, f"s:{stage}")
             setattr(visit, wait_field, wait)
             if wait_field == "wait_bay":
                 visit.bay = stage
@@ -406,9 +429,11 @@ def _vehicle(
         visit.repaired = job.repairable
         visit.revenue = job.price
         visit.stage = "Paperwork"
+        centre.note(visit, customer, "pay")
         yield env.timeout(job.paperwork)
         visit.stage = "Exit"
         leave("completed")
+        centre.note(visit, customer, "done")
     finally:
         centre.exit()
 
@@ -428,11 +453,14 @@ def _in_bay(
         if minutes is None:
             visit.stage = "Parts"
             visit.parts_delay = job.parts_delay
+            centre.note(visit, customer, "parts")
             yield env.timeout(job.parts_delay)  # the bay stays taken; a pooled mechanic does not
             visit.stage = str(visit.bay)
         elif pooled:
             yield from _work(env, centre, job, customer, visit, minutes)
         else:
+            if visit.parts_delay:  # back to work once the part is in
+                centre.note(visit, customer, "work")
             yield env.timeout(minutes)
 
 
@@ -446,9 +474,11 @@ def _work(
 ) -> Process:
     """In the bay, wait for a free mechanic from the shared pool, then do ``minutes`` of work."""
     visit.stage = "Mechanic"
+    centre.note(visit, customer, "wait")
     resource, request, wait = yield from _crew(env, centre, job, customer, visit)
     visit.wait_mechanic = wait if visit.wait_mechanic is None else visit.wait_mechanic + wait
     visit.crew = "Junior" if resource is centre.resources.get("Junior") else "Mechanic"
+    centre.note(visit, customer, "work")
     try:
         yield env.timeout(minutes)
     finally:
@@ -676,4 +706,5 @@ def simulate(
         visits=frame,
         trace=trace,
         absent=absent,
+        log=tuple(centre.log),
     )

@@ -19,10 +19,12 @@
 
 ### Dashboard
 
+- **Watch the day**: a new tab that replays the day as an animation, both models at once, with play, speed, a time slider and hover details. On a phone it switches to a compact layout that fits the screen, and its frame fits the player, with no gap below. The engine now logs every move (`Run.events`), without drawing any random numbers.
 - Sidebar: juniors, and a *Bookings, parts and absences* section; a centre file fills them and *Download this centre* saves them.
 - *Find a better set-up*: choose every day, racing or OCBA.
-- *What matters*: one at a time (tornado) or all at once (Morris), with a chart of each assumption's size of effect and its spread.
+- *What matters*: one at a time (tornado) or all at once (Morris), with a chart of each assumption's size of effect and its spread. *Paths* shows only for Morris.
 - The sidebar collapses fully on a wide screen. It used to leave a 100 px strip behind and keep the page pushed right.
+- The third headline number reads *Queueing per visit*, so it fits on a laptop; its `?` gives the full name.
 
 ### Tests
 

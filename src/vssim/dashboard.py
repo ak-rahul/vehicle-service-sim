@@ -16,8 +16,9 @@ from typing import Any, TypeVar
 import pandas as pd
 import streamlit as st
 from streamlit import runtime
+from streamlit.components import v1 as components
 
-from vssim import charts
+from vssim import charts, replay
 from vssim import config as cfg
 from vssim import params as p
 from vssim.engine import MODEL_NAMES, MODELS, Run, Scenario, simulate
@@ -107,6 +108,10 @@ EXTRAS: dict[str, Callable[[p.Params], float]] = {
 F = TypeVar("F", bound=Callable[..., Any])
 
 HEADLINE = ("completion_rate", "renege_rate", "wait_entered", "net_profit")
+SHORT = {
+    "wait_entered": "Queueing per visit"
+}  # headline labels that must fit a quarter of a laptop
+REPLAY_HEIGHT = 745  # pixels for the replay at first; the player then fits the frame to itself
 SHIFT_COLUMNS = ("resource", "from", "to", "count")
 
 
@@ -431,11 +436,12 @@ def _tile(
         else f"{k.format_delta(diff)} vs DES" + ("" if significant else " (n.s.)")
     )
     column.metric(
-        k.label,
+        SHORT.get(key, k.label),
         k.format_ci(row["hybrid"], row["hybrid_ci"]),
         delta,
         delta_color="off" if not significant else ("normal" if k.better == "higher" else "inverse"),
-        help=f"Hybrid mean over {reps} days, ± 95% CI. DES: {k.format_ci(row['des'], row['des_ci'])}.",
+        help=(f"{k.label}. " if key in SHORT else "")
+        + f"Hybrid mean over {reps} days, ± 95% CI. DES: {k.format_ci(row['des'], row['des_ci'])}.",
     )
 
 
@@ -561,27 +567,30 @@ def _what_matters(scenario: Scenario, seed: int) -> None:
         "Every number in the model is an assumption. Turn each one down and up, replay the "
         "same days, and see which ones the answer hangs on. Those are the ones worth measuring."
     )
+    how = st.radio(
+        "How",
+        ("tornado", "morris"),
+        format_func={
+            "tornado": "One at a time",
+            "morris": "All at once (Morris): shows interactions",
+        }.__getitem__,
+        horizontal=True,
+        key="sens_method",
+    )
     with st.form("sens_form"):
-        top = st.columns([3, 1])
-        how = top[0].radio(
-            "How",
-            ("tornado", "morris"),
-            format_func={
-                "tornado": "One at a time",
-                "morris": "All at once (Morris): shows interactions",
-            }.__getitem__,
-            horizontal=True,
-            key="sens_method",
+        c = st.columns(5 if how == "morris" else 4)
+        paths = (
+            c[4].slider(
+                "Paths",
+                4,
+                30,
+                8,
+                key="sens_paths",
+                help="Random walks through the assumptions. More paths, firmer answers.",
+            )
+            if how == "morris"
+            else 8
         )
-        paths = top[1].slider(
-            "Paths",
-            4,
-            30,
-            8,
-            key="sens_paths",
-            help="Morris only: random walks through the assumptions. More paths, firmer answers.",
-        )
-        c = st.columns(4)
         objective = c[0].selectbox(
             "Watch", list(OBJECTIVES), format_func=lambda o: OBJECTIVES[o].label, key="sens_kpi"
         )
@@ -727,9 +736,10 @@ def main() -> None:
         + f"mean of {reps} days from seed {seed}. n.s.: the paired difference is not significant at 95%."
     )
 
-    one_day, people, many_days, pressure, search, matters, data = st.tabs(
+    one_day, watch, people, many_days, pressure, search, matters, data = st.tabs(
         [
             "One day",
+            "Watch the day",
             "The customers",
             f"Across {reps} days",
             "Under pressure",
@@ -745,6 +755,12 @@ def main() -> None:
         left.plotly_chart(charts.queues(runs), width="stretch")
         right.plotly_chart(charts.hourly(runs), width="stretch")
         right.plotly_chart(charts.waits(runs), width="stretch")
+    with watch:
+        st.caption(
+            f"Seed {seed}, replayed in both models: the same cars arrive at the same moments. "
+            "Press play, or drag the slider to any minute."
+        )
+        components.html(replay.html(runs), height=REPLAY_HEIGHT)
     with people:
         left, right = st.columns([3, 2])
         left.plotly_chart(charts.by_personality(runs), width="stretch")

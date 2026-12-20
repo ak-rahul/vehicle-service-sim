@@ -249,7 +249,7 @@ class TestDashboard:
         _, results = app.session_state["sweep_result"]
         assert results["days"].sum() <= len(results) * 3  # half of 8 × 4 is the first round
 
-        app.radio(key="sens_method").set_value("morris")
+        app.radio(key="sens_method").set_value("morris").run()
         app.slider(key="sens_paths").set_value(4)
         app.slider(key="sens_reps").set_value(2)
         app.button(key="sens_run").click().run()

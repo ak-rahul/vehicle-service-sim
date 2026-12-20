@@ -265,7 +265,7 @@ def test_dashboard_renders() -> None:
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=180)
     app.run()
     assert not app.exception, app.exception
-    assert len(app.tabs) == 7 and len(app.metric) == 4
+    assert len(app.tabs) == 8 and len(app.metric) == 4
 
     app.slider(key="hours").set_value(4)
     app.slider(key="reps").set_value(3)
