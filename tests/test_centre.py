@@ -1,4 +1,4 @@
-"""Shifts, the mechanic pool, centre files, fitting to data, racing and sensitivity."""
+"""Shifts, the mechanic pool, centre files, fitting to data, racing, sensitivity, stress."""
 
 from __future__ import annotations
 
@@ -13,12 +13,13 @@ from vssim import config as cfg
 from vssim import params as p
 from vssim.cli import main
 from vssim.engine import Scenario, simulate
-from vssim.experiment import KNOB, KNOBS, facility_of, grid, sensitivity, sweep
+from vssim.experiment import KNOB, KNOBS, facility_of, grid, sensitivity, stress, sweep
 from vssim.fit import fit
 from vssim.kpis import kpis
 
 D = p.DEFAULT
 SMALL = Scenario(horizon=240)
+EXAMPLES = Path(__file__).parents[1] / "examples"
 
 
 class TestShifts:
@@ -157,10 +158,14 @@ class TestCentreFile:
         with pytest.raises(cfg.ConfigError, match="cannot read"):
             cfg.load(tmp_path / "missing.toml")
 
-    def test_the_example_centre_runs(self) -> None:
-        example = Path(__file__).parents[1] / "examples" / "us-shop.toml"
-        s = cfg.load(example)
+    @pytest.mark.parametrize("name", sorted(p.name for p in EXAMPLES.glob("*.toml")))
+    def test_the_example_centres_run(self, name: str) -> None:
+        s = cfg.load(EXAMPLES / name)
         assert kpis(simulate("des", replace(s, horizon=120), seed=0))["arrivals"] > 0
+
+    def test_the_overloaded_example_is_the_original_centre(self) -> None:
+        run = kpis(simulate("des", cfg.load(EXAMPLES / "overloaded.toml"), seed=p.SEED))
+        assert run["arrivals"] == 114 and run["balked"] == 50
 
 
 def _records(days: int = 20, seed: int = 0) -> pd.DataFrame:
@@ -243,6 +248,42 @@ class TestSensitivity:
         with pytest.raises(ValueError, match="change"):
             sensitivity(SMALL, change=1.5, reps=2)
         assert "lifetime_value" in KNOB
+
+
+class TestStress:
+    def test_one_row_per_level_and_kpi(self) -> None:
+        table = stress(SMALL, [2.0, 0.5], reps=2, workers=1)
+        assert sorted(table["demand"].unique()) == [0.5, 2.0]
+        assert len(table) == 2 * table["kpi"].nunique()
+        assert {"des", "hybrid", "diff", "diff_ci", "significant"} <= set(table.columns)
+
+    def test_more_demand_more_arrivals_and_queueing(self) -> None:
+        table = stress(Scenario(), [0.5, 3.0], reps=3, workers=1).set_index(["kpi", "demand"])
+        for model in ("des", "hybrid"):
+            assert table.loc[("arrivals", 3.0), model] > table.loc[("arrivals", 0.5), model]
+            assert table.loc[("wait_entered", 3.0), model] > table.loc[("wait_entered", 0.5), model]
+
+    def test_models_see_the_same_arrivals(self) -> None:
+        table = stress(SMALL, [1.0, 2.0], reps=2, workers=1)
+        arrivals = table[table["kpi"] == "arrivals"]
+        assert (arrivals["diff"] == 0).all()
+
+    def test_bad_levels(self) -> None:
+        with pytest.raises(ValueError, match="positive"):
+            stress(SMALL, [0.0, 1.0], reps=2)
+        with pytest.raises(ValueError, match="positive"):
+            stress(SMALL, [], reps=2)
+
+    def test_from_the_cli(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        args = ["stress", "-H", "3", "-x", "0.5,2", "-r", "2", "-j", "1", "-k", "renege_rate"]
+        assert main([*args, "--save", str(tmp_path)]) == 0
+        out = capsys.readouterr().out
+        assert "Renege rate" in out and "×2" in out and "Completion rate" not in out
+        assert (tmp_path / "stress.csv").exists()
+        with pytest.raises(SystemExit):
+            main(["stress", "-k", "moon"])
+        with pytest.raises(SystemExit):
+            main(["stress", "-x", "0,1"])
 
 
 class TestNewCommands:

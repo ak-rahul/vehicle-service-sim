@@ -13,6 +13,7 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - Common random numbers: each vehicle has its own random stream, so both models, and every set-up in a sweep, see the same customers.
 - Zero express bays is allowed: small jobs then use general bays.
 - Scenario settings: demand multiplier, hours open, and overtime (finish the work inside after closing, and pay for it).
+- **A default centre that copes.** The original was four times overloaded; the default is now busy but coping (about 25 vehicles a day, the last drop-off two hours before closing, $110 an hour for general labour). The original is kept as `examples/overloaded.toml`.
 
 ### Your own centre
 
@@ -20,7 +21,7 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - **Shifts and breaks.** A shift sets how many of a resource are on duty for part of the day. Staff going off duty finish the job in hand. Wages follow hours on duty.
 - **Mechanics apart from bays.** An optional shared pool of mechanics: a vehicle takes a bay, then waits in it for a mechanic. Bays can carry a running cost.
 - **`vssim fit`** estimates opening hours, the hourly arrival profile and the general repair time from a centre's own visit records.
-- **`examples/us-shop.toml`**: wages and labour rates from published US figures (BLS, 2024; PartsTech, 2025; Tekmetric, 2026).
+- **Examples**: `us-shop.toml`, with wages and labour rates from published US figures (BLS, 2024; PartsTech, 2025; Tekmetric, 2026), and `overloaded.toml`, the original centre.
 
 ### Numbers
 
@@ -31,15 +32,16 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 ### Experiments
 
 - `compare`: both models over N paired days, with 95% intervals and a paired difference.
+- **`stress`** and the dashboard's *Under pressure* tab: both models across demand levels, to show where they part company.
 - `sweep`: every combination of counts over the same days, ranked by profit, value, wait or completion, with each set-up's paired gap to the best and a *contender* flag.
-- **Racing sweep** (`-f`): set-ups clearly worse than the leader drop out early. On the default grid it reaches the same best set-up and contenders with about 40% of the simulated days.
+- **Racing sweep** (`-f`): set-ups clearly worse than the leader drop out early. On the default grid it finds the same best set-up with 40–55% of the simulated days.
 - **`sens`** and the dashboard's *What matters* tab: one-at-a-time sensitivity analysis with paired intervals, drawn as a tornado diagram.
 - Parallel across cores, falling back to one process where a pool cannot start.
 
 ### Interfaces
 
-- `vssim` command: `app`, `day`, `compare`, `sweep`, `sens`, `config`, `fit`, `plate`, with short flags.
-- A rebuilt dashboard: headline numbers with intervals, six tabs, a sweep that can apply its result, CSV downloads.
+- `vssim` command: `app`, `day`, `compare`, `stress`, `sweep`, `sens`, `config`, `fit`, `plate`, with short flags.
+- A rebuilt dashboard: headline numbers with intervals, seven tabs, a sweep that can apply its result, CSV downloads.
 - Printed plates of a day, for reports and the README.
 
 ### The project

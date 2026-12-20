@@ -511,3 +511,53 @@ def tornado(table: pd.DataFrame) -> go.Figure:
         f"What moves {kpi.label.lower()}: each assumption ±{pct}%",
         height=120 + 46 * len(table),
     )
+
+
+# ─── Under pressure ────────────────────────────────────────────────────────────
+
+
+def _rgba(colour: str, alpha: float) -> str:
+    r, g, b = (int(colour[i : i + 2], 16) for i in (1, 3, 5))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def stress(table: pd.DataFrame, kpi: str) -> go.Figure:
+    """One KPI for both models across demand levels, with 95 % bands.
+
+    ``table`` is :func:`vssim.experiment.stress`'s output.
+    """
+    k = KPI[kpi]
+    rows = table[table["kpi"] == kpi].sort_values("demand")
+    x = rows["demand"].astype(float).tolist()
+    fig = go.Figure()
+    for column, name in (("des", "DES"), ("hybrid", "Hybrid")):
+        mean = rows[column].astype(float)
+        half = rows[f"{column}_ci"].astype(float).fillna(0.0)
+        colour = MODEL_COLOURS[name]
+        fig.add_scatter(
+            x=x + x[::-1],
+            y=(mean + half).tolist() + (mean - half).tolist()[::-1],
+            mode="lines",
+            fill="toself",
+            fillcolor=_rgba(colour, 0.16),
+            line={"width": 0},
+            hoverinfo="skip",
+            showlegend=False,
+        )
+        fig.add_scatter(
+            x=x,
+            y=mean,
+            name=name,
+            mode="lines+markers",
+            line={"color": colour, "width": 2},
+            marker={"size": 8, "line": {"color": SURFACE, "width": 2}},
+            customdata=[[k.format_ci(m, h)] for m, h in zip(mean, half, strict=True)],
+            hovertemplate=f"{name} at demand ×%{{x:g}}: %{{customdata[0]}}<extra></extra>",
+        )
+    fig.update_xaxes(
+        title_text="demand (× the usual arrival rate)",
+        tickvals=x,
+        ticktext=[f"×{d:g}" for d in x],
+    )
+    fig.update_yaxes(title_text=f"{k.label} ({k.unit})" if k.unit else k.label)
+    return _style(fig, f"{k.label} as demand rises", height=360)

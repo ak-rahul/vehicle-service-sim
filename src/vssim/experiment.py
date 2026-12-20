@@ -83,24 +83,23 @@ def compare(
     """
     des = replicate("des", scenario, seed, reps)
     hyb = replicate("hybrid", scenario, seed, reps)
-    rows = []
-    for k in KPIS:
-        d_mean, d_ci = interval(des[k.key])
-        h_mean, h_ci = interval(hyb[k.key])
-        diff_mean, diff_ci = interval(hyb[k.key] - des[k.key])
-        rows.append(
-            {
-                "kpi": k.key,
-                "des": d_mean,
-                "des_ci": d_ci,
-                "hybrid": h_mean,
-                "hybrid_ci": h_ci,
-                "diff": diff_mean,
-                "diff_ci": diff_ci,
-                "significant": bool(not math.isnan(diff_ci) and abs(diff_mean) > diff_ci),
-            }
-        )
-    return pd.DataFrame(rows).set_index("kpi")
+    return pd.DataFrame([_paired(k.key, des, hyb) for k in KPIS]).set_index("kpi")
+
+
+def _paired(key: str, des: pd.DataFrame, hyb: pd.DataFrame) -> dict[str, object]:
+    d_mean, d_ci = interval(des[key])
+    h_mean, h_ci = interval(hyb[key])
+    diff_mean, diff_ci = interval(hyb[key] - des[key])
+    return {
+        "kpi": key,
+        "des": d_mean,
+        "des_ci": d_ci,
+        "hybrid": h_mean,
+        "hybrid_ci": h_ci,
+        "diff": diff_mean,
+        "diff_ci": diff_ci,
+        "significant": bool(not math.isnan(diff_ci) and abs(diff_mean) > diff_ci),
+    }
 
 
 # ─── Running many evaluations ──────────────────────────────────────────────────
@@ -144,6 +143,58 @@ def _map(
 def _days(task: tuple[Scenario, int, int], model: Model) -> pd.DataFrame:
     scenario, first, reps = task
     return replicate(model, scenario, first, reps)
+
+
+# ─── Under pressure ────────────────────────────────────────────────────────────
+
+DEMANDS: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
+"""Demand levels :func:`stress` tries by default: half to four times the usual."""
+
+
+def _stress_days(
+    task: tuple[float, Model], scenario: Scenario, seed: int, reps: int
+) -> pd.DataFrame:
+    demand, model = task
+    return replicate(model, replace(scenario, demand=demand), seed, reps)
+
+
+def stress(
+    scenario: Scenario | None = None,
+    demands: Sequence[float] = DEMANDS,
+    seed: int = p.SEED,
+    reps: int = 10,
+    workers: int | None = None,
+    progress: Callable[[int, int], None] | None = None,
+) -> pd.DataFrame:
+    """Both models at each demand level, over the same ``reps`` days.
+
+    Shows where the two models part company: at light load customers rarely
+    wait, so how they feel about waiting hardly matters. One row per demand
+    level and KPI, with :func:`compare`'s columns plus ``demand``. The demand
+    levels replace the scenario's own; 1 is the arrival profile as written.
+    """
+    _check_reps(reps)
+    levels = sorted({float(d) for d in demands})
+    if not levels or levels[0] <= 0:
+        raise ValueError(f"demand levels must be positive, got {list(demands)!r}")
+    scenario = scenario or Scenario()
+    tasks = [(d, m) for d in levels for m in MODELS]
+    count = 0
+
+    def tick(_: pd.DataFrame) -> None:
+        nonlocal count
+        count += 1
+        if progress is not None:
+            progress(count, len(tasks))
+
+    job = partial(_stress_days, scenario=scenario, seed=seed, reps=reps)
+    days = dict(zip(tasks, _map(job, tasks, workers, tick), strict=True))
+    rows = [
+        {"demand": d, **_paired(k.key, days[d, "des"], days[d, "hybrid"])}
+        for d in levels
+        for k in KPIS
+    ]
+    return pd.DataFrame(rows)
 
 
 # ─── Searching for the best facility ───────────────────────────────────────────

@@ -175,14 +175,13 @@ def jitter(rng: np.random.Generator, minutes: float, cv: float = 0.10) -> float:
 
 @dataclass(frozen=True, slots=True)
 class Arrivals:
-    per_hour: float = 6.0
+    per_hour: float = 2.5
     """Vehicles an hour outside the rush."""
     rush: tuple[tuple[float, float, float], ...] = (
         # (from hour, to hour, multiple of per_hour), counted from opening
-        (0.0, 2.0, 3.0),  # morning drop-off
-        (2.0, 3.0, 1.5),
-        (4.0, 5.0, 1.5),
-        (5.0, 7.0, 3.0),  # lunch-time drop-off
+        (0.0, 2.0, 1.5),  # morning drop-off
+        (4.0, 5.0, 1.25),  # lunch hour
+        (8.0, 10.0, 0.0),  # last drop-off two hours before closing
     )
 
     def __post_init__(self) -> None:
@@ -348,7 +347,7 @@ class Money:
     wage_mechanic: float = 40.0
     """Hourly wages, paid for every hour on duty, busy or idle."""
     price_general_base: float = 50.0
-    price_general_hourly: float = 80.0
+    price_general_hourly: float = 110.0
     """A general repair is billed a call-out fee plus labour for its time in the bay."""
     price_express: float = 120.0
     """An express repair is billed at a flat rate."""

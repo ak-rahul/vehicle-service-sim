@@ -2,6 +2,7 @@
 
 vssim day                     one day, both models, every KPI
 vssim compare -r 30           DES against hybrid over 30 paired days, with 95 % CIs
+vssim stress                  where the two models part company as demand rises
 vssim sweep -g 4-8 -f         search set-ups for the best one, dropping clear losers early
 vssim sens                    which assumption moves profit the most
 vssim config > centre.toml    the built-in centre as a file; run it with -c centre.toml
@@ -26,7 +27,7 @@ from vssim import __version__
 from vssim import config as cfg
 from vssim import params as p
 from vssim.engine import MODEL_NAMES, MODELS, Run, Scenario, simulate
-from vssim.experiment import OBJECTIVES, compare, grid, sensitivity, sweep
+from vssim.experiment import DEMANDS, OBJECTIVES, compare, grid, sensitivity, stress, sweep
 from vssim.kpis import KPI, KPIS, kpis
 
 log = logging.getLogger("vssim")
@@ -74,6 +75,31 @@ def counts(text: str) -> list[int]:
     if not values or min(values) < 0:
         raise argparse.ArgumentTypeError(f"expected non-negative counts, got {text!r}")
     return sorted(values)
+
+
+def levels(text: str) -> list[float]:
+    """Parse ``"0.5,1,2"`` into ``[0.5, 1.0, 2.0]``."""
+    try:
+        values = sorted({float(x) for x in text.split(",") if x.strip()})
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected numbers like 0.5,1,2, got {text!r}") from exc
+    if not values or values[0] <= 0 or math.isinf(values[-1]):
+        raise argparse.ArgumentTypeError(f"expected positive numbers, got {text!r}")
+    return values
+
+
+def kpi_list(text: str) -> list[str]:
+    """Parse ``"completion_rate,net_profit"``, checking each is a KPI."""
+    keys = [x.strip() for x in text.split(",") if x.strip()]
+    unknown = [k for k in keys if k not in KPI]
+    if not keys or unknown:
+        raise argparse.ArgumentTypeError(
+            f"unknown KPI {', '.join(unknown) or text!r}; choose from {', '.join(KPI)}"
+        )
+    return keys
+
+
+STRESS_KPIS = ["completion_rate", "balk_rate", "renege_rate", "wait_entered", "net_profit"]
 
 
 def _scenario_args(parser: argparse.ArgumentParser, facility: bool = True) -> None:
@@ -174,6 +200,28 @@ def build_parser() -> argparse.ArgumentParser:
     cmp.add_argument("-r", "--reps", type=_positive_int, default=20, help="days to simulate (20)")
     cmp.add_argument("--save", type=Path, metavar="DIR", help="write the table here as CSV")
 
+    st = sub.add_parser("stress", help="both models as demand rises: where do they part company?")
+    st.add_argument(
+        "-x",
+        "--levels",
+        type=levels,
+        default=list(DEMANDS),
+        metavar="LIST",
+        help="demand levels to try (" + ",".join(f"{d:g}" for d in DEMANDS) + ")",
+    )
+    st.add_argument(
+        "-k",
+        "--kpis",
+        type=kpi_list,
+        default=STRESS_KPIS,
+        metavar="LIST",
+        help="KPIs to show (" + ",".join(STRESS_KPIS) + ")",
+    )
+    st.add_argument("-r", "--reps", type=_positive_int, default=10, help="days per level (10)")
+    st.add_argument("-j", "--jobs", type=_positive_int, help="processes to use (every core)")
+    _scenario_args(st)
+    st.add_argument("--save", type=Path, metavar="DIR", help="write the table here as CSV")
+
     sw = sub.add_parser("sweep", help="try many set-ups and rank them")
     for short, long, default, text in (
         ("-a", "--advisors", [1, 2, 3], "advisor counts to try, e.g. 1,2 or 1-3 (1-3)"),
@@ -256,10 +304,10 @@ def _kpi_table(results: dict[str, dict[str, float]]) -> str:
     return frame.to_string()
 
 
-def _describe(scenario: Scenario) -> str:
-    text = (
-        f"{scenario.facility.label()} · {scenario.horizon / 60:g} h · demand ×{scenario.demand:g}"
-    )
+def _describe(scenario: Scenario, demand: bool = True) -> str:
+    text = f"{scenario.facility.label()} · {scenario.horizon / 60:g} h"
+    if demand:
+        text += f" · demand ×{scenario.demand:g}"
     if scenario.shifts:
         text += " · shifts: " + ", ".join(s.label() for s in scenario.shifts)
     return text
@@ -305,18 +353,12 @@ def cmd_compare(args: argparse.Namespace) -> int:
         r = records[k.key]
         if math.isnan(r["des"]) and math.isnan(r["hybrid"]):
             continue
-        sign = "+" if r["diff"] > 0 else ""
-        diff = (
-            ""
-            if math.isnan(r["diff"])
-            else f"{sign}{r['diff']:,.1f}" + (" *" if r["significant"] else "")
-        )
         rows.append(
             [
                 k.label,
                 k.format_ci(r["des"], r["des_ci"]),
                 k.format_ci(r["hybrid"], r["hybrid_ci"]),
-                diff,
+                _diff(r),
             ]
         )
     print(
@@ -327,6 +369,48 @@ def cmd_compare(args: argparse.Namespace) -> int:
         args.save.mkdir(parents=True, exist_ok=True)
         table.to_csv(args.save / "compare.csv")
         print(f"wrote {args.save / 'compare.csv'}")
+    return 0
+
+
+def _diff(r: dict[str, float]) -> str:
+    if math.isnan(r["diff"]):
+        return ""
+    sign = "+" if r["diff"] > 0 else ""
+    return f"{sign}{r['diff']:,.1f}" + (" *" if r["significant"] else "")
+
+
+def cmd_stress(args: argparse.Namespace) -> int:
+    scenario = _scenario(args)
+    table = stress(
+        scenario,
+        args.levels,
+        args.seed,
+        args.reps,
+        workers=args.jobs,
+        progress=_progress(args, "model-levels"),
+    )
+    print(
+        f"\n{_describe(scenario, demand=False)} · {args.reps} paired days per level from seed {args.seed}"
+        " · mean ± 95% CI"
+    )
+    for key in args.kpis:
+        k = KPI[key]
+        rows = [
+            [
+                f"×{r['demand']:g}",
+                k.format_ci(r["des"], r["des_ci"]),
+                k.format_ci(r["hybrid"], r["hybrid_ci"]),
+                _diff(r),
+            ]
+            for r in table[table["kpi"] == key].to_dict("records")
+        ]
+        frame = pd.DataFrame(rows, columns=["demand", "DES", "Hybrid", "Hybrid - DES"])
+        print(f"\n{k.label}\n{frame.set_index('demand').to_string()}")
+    print("\n* the paired 95% interval for the difference excludes zero")
+    if args.save:
+        args.save.mkdir(parents=True, exist_ok=True)
+        table.to_csv(args.save / "stress.csv", index=False)
+        print(f"wrote {args.save / 'stress.csv'}")
     return 0
 
 
@@ -499,6 +583,7 @@ COMMANDS = {
     "app": cmd_app,
     "day": cmd_day,
     "compare": cmd_compare,
+    "stress": cmd_stress,
     "sweep": cmd_sweep,
     "sens": cmd_sens,
     "sensitivity": cmd_sens,

@@ -73,12 +73,12 @@ The dashboard allowed zero express bays, and SimPy refuses a resource of capacit
 ## The statistics
 
 **9. One day decided everything.** *Wrong results.*
-DES and the hybrid were compared on a single seed, and the optimiser ranked set-ups on the mean of two days, with no notion of noise. On the default centre, one day's net profit has a standard deviation of about $340; the differences being compared were often smaller.
+DES and the hybrid were compared on a single seed, and the optimiser ranked set-ups on the mean of two days, with no notion of noise. On the original centre, one day's net profit has a standard deviation of about $340; the differences being compared were often smaller.
 *Now:* `compare` reports 95% intervals over N days and the paired hybrid-minus-DES difference, with a significance flag. `sweep` reports each set-up's paired gap to the best and flags *contenders* that cannot be told apart from it.
 
 **10. The optimiser could be gamed.** *Misleading.*
 Ranking by total wait favours set-ups that lose impatient customers, because waits are only measured for those who stay. This was not mentioned.
-*Now:* the guide says so beside each objective, and every result shows the renege rate.
+*Now:* the sweep's `wait` objective is *queueing per vehicle that came in*, which counts waits cut short by giving up or by closing, so losing customers no longer looks fast. The guide gives each objective's blind spot.
 
 ## The dashboard
 
@@ -124,7 +124,7 @@ The README listed a "typical optimal setup" without the objective, the number of
 | --- | --- |
 | a package named `src` (`from src import config`), not installable | `vssim`, a src-layout package with a `vssim` command |
 | `pip` and an unpinned `requirements.txt` | `uv`, `pyproject.toml`, a lock file |
-| no tests | ~80 tests, including the dashboard |
+| no tests | about 130 tests, including the dashboard |
 | no lint, no types | `ruff`, `mypy --strict` |
 | no CI | GitHub Actions on Linux and Windows, Python 3.11–3.13, plus a dependency audit |
 | two near-identical engines, 90% duplicated | one engine, two customer policies |
@@ -133,4 +133,6 @@ The README listed a "typical optimal setup" without the objective, the number of
 
 ## What was kept
 
-The flowchart of the centre, its stages and its service-time assumptions; the personalities and their parameters; the exponential mood decay; the arrival profile and its thinning sampler; the prices and wages; the idea of comparing a plain queueing model with an agent-based one on the same day. All are now in one file, [`params.py`](../src/vssim/params.py), where they can be read and changed.
+The flowchart of the centre, its stages and its service-time assumptions; the personalities and their parameters; the exponential mood decay; the thinning sampler; the wages; the idea of comparing a plain queueing model with an agent-based one on the same day. All are now in one file, [`params.py`](../src/vssim/params.py), where they can be read and changed.
+
+Two assumptions changed. The original centre was four times overloaded: about 114 vehicles a day for five general bays doing two-hour repairs, so its general bays were busy 94% of the day and nearly half the customers drove past. Every set-up looked like a crisis, and a first-time user saw a failing centre. The default is now a centre that is busy but copes (about 25 vehicles a day, a morning and a lunch rush, the last drop-off two hours before closing), and the general labour rate is $110 an hour rather than $80, inside the range US shops post. The original centre is kept, unchanged, as [`examples/overloaded.toml`](../examples/overloaded.toml).

@@ -8,7 +8,8 @@ thread, read left to right in time, stacked in order of arrival:
 * a lone ring at its arrival: saw the queue and drove on;
 * a faint thread running off the right edge: still inside at closing time.
 
-The shaded columns are the rush hours, darker where the arrival rate is higher.
+The shaded columns are the rush hours, darker where the arrival rate is higher;
+hatched columns are hours that take no new vehicles.
 
 Shape carries the outcome as well as colour, so the plate reads in greyscale.
 """
@@ -123,6 +124,17 @@ def _panel(ax: Axes, run: Run, end: float, n: int) -> None:
                 min(stop, hours),
                 color=RUSH,
                 alpha=0.35 + 0.65 * alpha,
+                lw=0,
+                zorder=0,
+            )
+    for start, stop, multiple in run.params.arrivals.rush:  # no new vehicles
+        if multiple == 0 and start < hours:
+            ax.axvspan(
+                start,
+                min(stop, hours),
+                facecolor="none",
+                edgecolor=RULE,
+                hatch="////",
                 lw=0,
                 zorder=0,
             )

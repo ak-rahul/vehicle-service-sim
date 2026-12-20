@@ -11,12 +11,13 @@ How to run vssim, what each command does, and how to read what it tells you. For
 3. [Your own centre](#your-own-centre)
 4. [The dashboard](#the-dashboard)
 5. [Reading the numbers](#reading-the-numbers)
-6. [Find a better set-up](#find-a-better-set-up)
-7. [What matters](#what-matters)
-8. [Plates](#plates)
-9. [Recipes](#recipes)
-10. [Put it online](#put-it-online)
-11. [Questions](#questions)
+6. [Under pressure](#under-pressure)
+7. [Find a better set-up](#find-a-better-set-up)
+8. [What matters](#what-matters)
+9. [Plates](#plates)
+10. [Recipes](#recipes)
+11. [Put it online](#put-it-online)
+12. [Questions](#questions)
 
 ---
 
@@ -36,13 +37,14 @@ uv sync
 
 ## Commands
 
-Eight commands. Each has `-h` for its options.
+Nine commands. Each has `-h` for its options.
 
 | command | what it does |
 | --- | --- |
 | `vssim app` | opens the dashboard in your browser |
 | `vssim day` | simulates one day under both models and prints every KPI |
 | `vssim compare` | runs both models over many paired days and prints means with 95% intervals |
+| `vssim stress` | runs both models as demand rises, to show where they part company |
 | `vssim sweep` | tries many set-ups, ranks them, and flags those it cannot tell from the best |
 | `vssim sens` | turns each assumption down and up, and shows which ones move the result |
 | `vssim config` | writes the centre as a file you can edit and run |
@@ -95,6 +97,24 @@ uv run vssim compare -r 50      # 50, for tighter intervals
 
 Each row is `mean ± half-width` of a 95% interval. The last column is the hybrid minus DES, computed day by day; a `*` means its interval excludes zero, so the models really do disagree on that KPI. `--save DIR` writes the table as `compare.csv`.
 
+### `vssim stress`
+
+```bash
+uv run vssim stress                    # demand ×0.5 to ×4, 10 days each
+uv run vssim stress -x 1,1.5,2 -r 30   # your own levels, more days
+uv run vssim stress -k renege_rate     # one KPI
+```
+
+| short | long | default | meaning |
+| --- | --- | --- | --- |
+| `-x` | `--levels` | `0.5,1,1.5,2,3,4` | demand levels; they replace `-d` |
+| `-k` | `--kpis` | completion, balk and renege rates, queueing, profit | KPIs to print, by key (`completion_rate,net_profit`) |
+| `-r` | `--reps` | 10 | days per level |
+| `-j` | `--jobs` | every core | processes to spread the work over |
+| | `--save DIR` | | write every KPI at every level as `stress.csv` |
+
+See [under pressure](#under-pressure).
+
 ### `vssim sweep`
 
 ```bash
@@ -130,6 +150,7 @@ uv run vssim sens -k wait -x 0.3  # what moves queueing, each ±30%
 ```bash
 uv run vssim config centre.toml            # the built-in centre, as a file
 uv run vssim config big.toml -g 8 -M 6     # with changes
+uv run vssim day -c examples/overloaded.toml   # one of the examples
 uv run vssim fit visits.csv -o centre.toml --started work_start --finished work_end
 ```
 
@@ -189,7 +210,7 @@ count = 3
 price_general_hourly = 132
 ```
 
-A typo is an error, never silently ignored. [`examples/us-shop.toml`](../examples/us-shop.toml) sets wages and labour rates from published US figures, with sources.
+A typo is an error, never silently ignored. Two examples come with the project: [`examples/us-shop.toml`](../examples/us-shop.toml) sets wages and labour rates from published US figures, with sources, and [`examples/overloaded.toml`](../examples/overloaded.toml) is the centre this project started from, with four times the demand its bays can take.
 
 **Shifts and breaks.** A shift sets how many of one resource are on duty for part of the day: `advisors`, `inspection_bays`, `general_bays`, `express_bays` or `mechanics`. Outside its window the centre's own count applies. Someone going off duty finishes the job in hand first, so a break that starts while every mechanic is mid-repair begins only as each repair ends. Wages are paid for hours on duty. With overtime, the centre's own crew stays after closing.
 
@@ -222,6 +243,7 @@ Any date-time format pandas can read works. Repairs longer than a day are droppe
 | _One day_ | where every arrival ended up, the four queues minute by minute, arrivals and completions by the hour, and each stage's waits |
 | _The customers_ | outcomes for each personality, and every hybrid customer's mood on arrival against their mood on leaving |
 | _Across N days_ | mean waits, resource utilisation and money for both models, with intervals, and the full table |
+| _Under pressure_ | both models as demand rises (below) |
 | _Find a better set-up_ | the sweep (below), racing by default |
 | _What matters_ | the sensitivity analysis (below), as a tornado chart |
 | _Data_ | downloads: both models' visits and queue traces, and the comparison table |
@@ -251,7 +273,7 @@ Every KPI, as defined in [`kpis.py`](../src/vssim/kpis.py):
 | Time in system (and 95th percentile) | arrival to departure, completed visits only |
 | Advisors, inspection, general, express, mechanics busy | share of on-duty time each resource was in use |
 | Overtime | minutes worked after closing |
-| Revenue | billed for finished repairs: $120 flat for express, $50 plus $80 an hour for general |
+| Revenue | billed for finished repairs: $120 flat for express, $50 plus $110 an hour for general |
 | Wages | everyone on duty, for every hour on duty, including overtime |
 | Bay running costs | `bay_per_hour` for every bay while open; $0 unless set |
 | Net profit | revenue minus wages minus bay costs |
@@ -267,9 +289,19 @@ Three things to keep in mind:
 
 ---
 
+## Under pressure
+
+`vssim stress`, or the dashboard's *Under pressure* tab, runs both models at several demand levels over the same days, and shows each KPI against demand with 95% bands.
+
+On a quiet day nobody waits, so it hardly matters how customers feel about waiting: the two models agree. As demand rises they part company, not on how many vehicles get done (the bays decide that) but on how the rest are lost. In the plain queue they see the line and drive past; with moods, they join and give up. On the default centre the gap is small at ×1, clear by ×1.5, and steady from ×2.
+
+Use it to decide whether the choice of model matters for *your* centre. If your days sit where the lines overlap, either model will do. If they sit where the lines part, which model you trust changes what you would expect to see, and patience is worth measuring.
+
+---
+
 ## Find a better set-up
 
-`vssim sweep` or the dashboard's fourth tab. Every combination of the counts you give is simulated over the same days: the same arrivals, the same customers, the same faults. The ranking is then about the set-up, not the luck of its draws. Ties go to the smaller head-count.
+`vssim sweep` or the dashboard's *Find a better set-up* tab. Every combination of the counts you give is simulated over the same days: the same arrivals, the same customers, the same faults. The ranking is then about the set-up, not the luck of its draws. Ties go to the smaller head-count.
 
 The result says, for each set-up, how far it falls short of the best (`gap`), with a 95% interval paired day by day, and whether it is a **contender**: a set-up the data cannot tell apart from the best. With few days there will be many contenders. Raise `-r` and the field narrows.
 
@@ -284,7 +316,7 @@ What *best* means is your choice, and each choice has a blind spot:
 
 If the best set-up sits at the edge of a range (for example the most general bays you allowed), the true best is probably outside it: widen the range.
 
-**Racing** (`-f`, on by default in the dashboard). A large grid is mostly set-ups that are plainly worse. Racing gives every set-up three days, drops those already significantly worse than the leader, then doubles the days for the rest, until `-r` days or one set-up is left. On the default 135-set-up grid with `-r 10` it simulates about 40% of the facility-days and finds the same best. A set-up raced out early keeps its shorter record (the `days` column) and is never a contender.
+**Racing** (`-f`, on by default in the dashboard). A large grid is mostly set-ups that are plainly worse. Racing gives every set-up three days, drops those already significantly worse than the leader, then doubles the days for the rest, until `-r` days or one set-up is left. On the default 135-set-up grid with `-r 10` it simulates 40–55% of the facility-days and finds the same best; it can drop a contender the full sweep would have kept. A set-up raced out early keeps its shorter record (the `days` column) and is never a contender.
 
 ---
 
@@ -316,7 +348,7 @@ The longest bars are the numbers worth measuring at your own centre. The analysi
 - a lone ochre ring: drove past;
 - a faint thread running to the edge: still inside at closing time.
 
-The shaded columns are the rush hours, darker where busier. The format follows the file name: `.png`, `.svg` or `.pdf`.
+The shaded columns are the rush hours, darker where busier; hatched columns take no new vehicles. The format follows the file name: `.png`, `.svg` or `.pdf`.
 
 ---
 
@@ -332,6 +364,8 @@ uv run vssim compare -e 2 -r 40
 Or rank both directly: `uv run vssim sweep -a 2 -i 2 -g 5 -e 1,2 -r 40`.
 
 **What does a 30% busier day do?** `uv run vssim compare -d 1.3`
+
+**At what demand does the centre break?** `uv run vssim stress -x 1,1.25,1.5,1.75,2 -k completion_rate,wait_entered`
 
 **Should we finish the work after closing?** `uv run vssim compare -o` and compare *Overtime*, *Wages* and *Completed* against a run without `-o`.
 
@@ -371,6 +405,8 @@ Community Cloud installs from `uv.lock`, so the app runs the same versions as yo
 **Why do DES and the hybrid have the same arrivals?** On purpose. Both replay the same day, so any difference between them comes from how customers behave, not from luck. See [common random numbers](how-it-works.md#the-same-day-twice-common-random-numbers).
 
 **Why does the hybrid have fewer balks but more reneges?** Its customers are never more patient than DES ones, so they abandon queues sooner. That keeps the bay queues shorter, so fewer arrivals see a long queue and drive past. They join instead, and some of them give up.
+
+**Why do the two models agree so closely on the default centre?** It is busy but coping, so queues are short and moods barely move. Try `vssim compare -c examples/overloaded.toml`, the centre this project started from, or `vssim stress`.
 
 **The sweep printed a warning about a process pool.** Some environments cannot start worker processes. The sweep then runs in one process; the results are identical, only slower.
 

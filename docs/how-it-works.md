@@ -15,14 +15,15 @@ The technical side: what is simulated, the mathematics behind it, how results ar
 7. [The same day twice: common random numbers](#the-same-day-twice-common-random-numbers)
 8. [Money and goodwill](#money-and-goodwill)
 9. [Many days, not one](#many-days-not-one)
-10. [Searching for a better set-up](#searching-for-a-better-set-up)
-11. [Which assumptions matter](#which-assumptions-matter)
-12. [Where the numbers come from](#where-the-numbers-come-from)
-13. [What the model leaves out](#what-the-model-leaves-out)
-14. [What the tests check](#what-the-tests-check)
-15. [Code layout](#code-layout)
-16. [Developing](#developing)
-17. [References](#references)
+10. [Under pressure](#under-pressure)
+11. [Searching for a better set-up](#searching-for-a-better-set-up)
+12. [Which assumptions matter](#which-assumptions-matter)
+13. [Where the numbers come from](#where-the-numbers-come-from)
+14. [What the model leaves out](#what-the-model-leaves-out)
+15. [What the tests check](#what-the-tests-check)
+16. [Code layout](#code-layout)
+17. [Developing](#developing)
+18. [References](#references)
 
 ---
 
@@ -38,7 +39,7 @@ A heavy-vehicle service centre over one working day. Vehicles arrive, queue for 
                   └────────────┴──────────────┴─► renege: gave up waiting
 ```
 
-The engine is [SimPy](https://simpy.readthedocs.io): each vehicle is a process, each resource a priority queue, and the clock jumps from event to event. A ten-hour day of about 115 vehicles takes around 50 ms.
+The engine is [SimPy](https://simpy.readthedocs.io): each vehicle is a process, each resource a priority queue, and the clock jumps from event to event. A ten-hour day takes about 30 ms at the default 25 vehicles and about 50 ms at 115.
 
 ## Two models, one day
 
@@ -53,16 +54,17 @@ Both run in one engine ([`engine.py`](../src/vssim/engine.py)). They share arriv
 
 Arrivals follow a **non-homogeneous Poisson process**: random, but at a rate λ(t) that changes through the day ([`params.py`](../src/vssim/params.py)).
 
-| minutes after opening | rate | vehicles an hour |
+| hours after opening | rate | vehicles an hour |
 | --- | --- | --- |
-| 0–120 | 3 λ | 18 (morning drop-off) |
-| 120–180 | 1.5 λ | 9 |
-| 180–240 | λ | 6 |
-| 240–300 | 1.5 λ | 9 |
-| 300–420 | 3 λ | 18 (lunch-time drop-off) |
-| after 420 | λ | 6 |
+| 0–2 | 1.5 λ | 3.75 (morning drop-off) |
+| 2–4 | λ | 2.5 |
+| 4–5 | 1.25 λ | 3.1 (lunch hour) |
+| 5–8 | λ | 2.5 |
+| 8–10 | 0 | none: the last drop-off is two hours before closing |
 
-with λ = 6 an hour, repeating every 24 hours. `--demand` multiplies the whole profile; a centre file can replace it, hour by hour (`[arrivals]`).
+with λ = 2.5 an hour, repeating every 24 hours: about 25 vehicles a day. `--demand` multiplies the whole profile; a centre file can replace it, hour by hour (`[arrivals]`).
+
+This is a busy centre that copes: its general bays are busy about three quarters of the day, and about one customer in eight gives up. The centre this project started from had λ = 6 with heavier rushes and no last drop-off, about 114 vehicles a day for the same five general bays; it is kept as [`examples/overloaded.toml`](../examples/overloaded.toml), and is where the two models disagree most.
 
 The process is sampled by **thinning** (Lewis and Shedler, 1979): candidates arrive as a plain Poisson process at the peak rate λ_max; each is kept with probability λ(t)/λ_max. This is exact, provided λ_max bounds λ(t) everywhere, which [`test_model.py`](../tests/test_model.py) checks. Arrivals stop when the doors close.
 
@@ -150,7 +152,7 @@ So vehicle 17 brings the same driver with the same fault to DES and to the hybri
 | wages | advisor $25, inspector $30, mechanic $40 an hour, for every hour on duty including overtime |
 | bays | `bay_per_hour` each while open: $0 unless a centre file sets it |
 | express repair | $120 flat |
-| general repair | $50 plus $80 an hour of bay time |
+| general repair | $50 plus $110 an hour of bay time |
 
 Revenue is booked when a repair finishes. **Net profit** is revenue minus wages and bay costs.
 
@@ -172,17 +174,37 @@ A single day is one draw from a noisy process. `compare` and the dashboard's *Ac
 
 The **difference** between the models is computed day by day (hybrid minus DES on the same seed), and its interval is built from those *n* paired differences. Because both models see the same day, most of the day-to-day noise cancels, and the paired interval is far narrower than either model's own. A difference is marked significant when its interval excludes zero.
 
-On the default centre over 30 days, for example:
+Over 30 days, for example, on the default centre and on the overloaded one:
 
 | KPI | DES | Hybrid | Hybrid − DES |
 | --- | --- | --- | --- |
+| *default centre* | | | |
+| completion rate | 79.0 ± 3.1% | 76.0 ± 3.2% | −3.0 |
+| balk rate | 2.0 ± 1.2% | 0.6 ± 0.6% | −1.3 |
+| renege rate | 11.6 ± 2.6% | 16.9 ± 3.2% | +5.3 |
+| queueing per vehicle that came in | 14.8 ± 3.1 min | 9.2 ± 1.8 min | −5.6 |
+| general bays busy | 72.8 ± 3.2% | 69.7 ± 2.8% | −3.2 |
+| *overloaded centre* | | | |
+| completion rate | 24.3 ± 1.1% | 23.5 ± 1.1% | −0.7 |
 | balk rate | 44.6 ± 1.9% | 30.9 ± 2.1% | −13.7 |
 | renege rate | 22.7 ± 1.3% | 37.8 ± 1.6% | +15.1 |
-| wait for a bay | 36.6 ± 1.7 min | 18.9 ± 1.2 min | −17.7 |
-| completion rate | 24.3 ± 1.1% | 23.5 ± 1.1% | −0.7 |
+| queueing per vehicle that came in | 55.2 ± 2.6 min | 34.5 ± 1.5 min | −20.7 |
 | general bays busy | 94.3 ± 0.3% | 94.0 ± 0.4% | −0.4 (n.s.) |
 
-The two models agree on throughput and disagree sharply on *how* customers are lost: the plain queue loses them at the gate, the moody one in the queue. The general bays are busy 94% of the day in both, which says where the bottleneck is.
+The two models agree closely on throughput and disagree on *how* customers are lost: the plain queue loses them at the gate, the moody one in the queue. Every paired interval here is far narrower than either model's own.
+
+## Under pressure
+
+How much the models disagree depends on how busy the centre is. `stress()` runs both models at a list of demand levels (by default ×0.5 to ×4) over the same days at every level, and reports each KPI with its paired difference. On the default centre:
+
+| demand | completion, DES / hybrid | balk rate, DES / hybrid | renege rate, DES / hybrid |
+| --- | --- | --- | --- |
+| ×0.5 | 91% / 91% | 0% / 0% | 2% / 3% (n.s.) |
+| ×1 | 77% / 76% | 2% / 1% | 13% / 17% |
+| ×2 | 47% / 46% | 21% / 11% | 26% / 39% |
+| ×4 | 27% / 28% | 44% / 29% | 24% / 39% |
+
+At light load nobody waits long, so how customers feel about waiting hardly matters. As demand rises the gap opens and then levels off, and throughput and profit stay statistically the same in both models throughout: the bays, not the customers, set how many vehicles get done. What the choice of model changes is *where* the lost customers are lost, and so what a manager would see: a forecourt of drive-pasts, or a waiting room that empties.
 
 ## Searching for a better set-up
 
@@ -190,13 +212,13 @@ The two models agree on throughput and disagree sharply on *how* customers are l
 
 Ranking by the mean alone overstates certainty: with few days, the top few are often indistinguishable. So for each set-up the sweep also computes its **gap** to the best, paired day by day, with a 95% interval. A set-up whose gap interval includes zero is a **contender**: the data cannot tell it from the best. This is a simple, honest form of ranking and selection; raising the number of days narrows the field.
 
-**Racing.** Spending every day on every set-up is wasteful when most are plainly worse. With `screen=True` (`-f`), the sweep races them, in the spirit of racing and sequential screening procedures for ranking and selection: every set-up gets three days; any whose paired gap to the current leader is significantly positive is dropped; the survivors' days double; and so on until the day budget is spent or one is left. Each round reuses the earlier days (same seeds), so comparisons stay paired. On the default 135-set-up grid with 10 days, racing simulated 531 of 1,350 facility-days for profit and 468 for wait, and returned the same best set-up and the same contenders as the full sweep. The screen is a heuristic: it makes many comparisons without a multiple-testing correction, so a set-up close to the best can occasionally be dropped early. Use the full sweep when the last few dollars matter.
+**Racing.** Spending every day on every set-up is wasteful when most are plainly worse. With `screen=True` (`-f`), the sweep races them, in the spirit of racing and sequential screening procedures for ranking and selection: every set-up gets three days; any whose paired gap to the current leader is significantly positive is dropped; the survivors' days double; and so on until the day budget is spent or one is left. Each round reuses the earlier days (same seeds), so comparisons stay paired. On the default 135-set-up grid with 10 days, racing simulated 551 of 1,350 facility-days for profit and 731 for wait, and returned the same best set-up as the full sweep both times. For wait it kept the same two contenders; for profit it kept two of the full sweep's four. On the overloaded centre it used 531 and 468 days and kept every contender. The screen is a heuristic: it makes many comparisons without a multiple-testing correction, so a set-up close to the best can be dropped early. Use the full sweep when the last few dollars matter.
 
 ## Which assumptions matter
 
 `sensitivity()` is one-at-a-time sensitivity analysis, drawn as a tornado diagram. Each assumption in `KNOBS` (arrival rate, the service times, patience, mood decay, the express share, prices, wages, lifetime value) is multiplied by 1 − *x* and 1 + *x* in turn, every variant replays the same days as the base case, and the effect on the chosen KPI is a paired difference with a 95% interval. Times are scaled with their spread, so their shape is kept.
 
-The answer is a ranking of where to spend measurement effort. On the default centre and profit, prices and wages come first (they move money directly), then the general repair time (the bottleneck); customer patience and mood decay matter far less to profit than to waits. One-at-a-time analysis misses interactions; a variance-based method (Sobol indices) would capture them at many times the cost.
+The answer is a ranking of where to spend measurement effort. On the default centre and profit, prices come first, then the arrival rate and wages; the arrival rate cuts both ways, since fewer customers leave the staff idle and more of them meet a full centre. Customer patience and mood decay matter far less to profit than to waits. One-at-a-time analysis misses interactions; a variance-based method (Sobol indices) would capture them at many times the cost.
 
 ## Where the numbers come from
 
@@ -221,7 +243,7 @@ So the tool is built to take a centre's own numbers: `vssim fit` estimates the a
 
 ## What the tests check
 
-`uv run poe test` runs about 125 tests ([`tests/`](../tests)) in a minute or two. Beyond the usual input checks, they test the claims made on this page:
+`uv run poe test` runs about 130 tests ([`tests/`](../tests)) in a minute or two. Beyond the usual input checks, they test the claims made on this page:
 
 - the lognormal draws have the stated means and spreads; λ_max bounds λ(t); the mean number of arrivals over 60 days matches ∫λ(t)dt within 5%; demand ×2 doubles arrivals;
 - the Lambert W renege time solves t = B·E·e^(−αt) to 1e-9; DES customers give up exactly at their patience; hybrid customers never later than under DES, and leave in a worse mood;
@@ -230,7 +252,8 @@ So the tool is built to take a centre's own numbers: `vssim fit` estimates the a
 - the t-interval matches SciPy's; the paired difference in arrivals is exactly zero; the sweep's ranking is ordered and its process pool and inline runs agree;
 - the rota is followed minute by minute, a break waits for the job in hand, a closed desk serves nobody, and wages follow hours on duty; a mechanic per bay reproduces the merged model exactly;
 - centre files round-trip exactly, keep defaults for what they leave out, and explain every mistake; the fit recovers opening hours, the hourly profile and the repair time of synthetic job cards;
-- racing finds the full sweep's best on a small grid with fewer days; sensitivity effects point the right way (higher prices, more profit);
+- racing finds the full sweep's best on a small grid with fewer days; sensitivity effects point the right way (higher prices, more profit); under stress both models see the same arrivals at every level, and more demand means more queueing;
+- both example centres run, and the overloaded one reproduces the original centre's day exactly;
 - every CLI command runs and writes its files, and the dashboard renders every tab, runs a sweep and a sensitivity analysis, and applies the sweep's result.
 
 ## Code layout
@@ -243,7 +266,7 @@ src/vssim/
   customers.py    Job (one vehicle's random attributes), PlainCustomer, MoodyCustomer, renege_time
   engine.py       Scenario (and its rota), the Centre's resources, the vehicle's route, simulate() → Run
   kpis.py         the KPI definitions, their units and formats, kpis(run)
-  experiment.py   replicate(), compare(), grid(), sweep() with racing, sensitivity(), interval()
+  experiment.py   replicate(), compare(), stress(), grid(), sweep() with racing, sensitivity(), interval()
   charts.py       the dashboard's Plotly figures and palette
   plate.py        the printed plate (Matplotlib)
   dashboard.py    the Streamlit app

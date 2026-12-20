@@ -21,7 +21,16 @@ from vssim import charts
 from vssim import config as cfg
 from vssim import params as p
 from vssim.engine import MODEL_NAMES, MODELS, Run, Scenario, simulate
-from vssim.experiment import OBJECTIVES, compare, facility_of, grid, sensitivity, sweep
+from vssim.experiment import (
+    DEMANDS,
+    OBJECTIVES,
+    compare,
+    facility_of,
+    grid,
+    sensitivity,
+    stress,
+    sweep,
+)
 from vssim.kpis import KPI, KPIS
 
 THEME = {
@@ -304,7 +313,7 @@ def _search(scenario: Scenario, seed: int) -> None:
             help="Give every set-up a few days, drop those clearly worse than the leader, "
             "and spend the rest on the close calls. Much faster on a big grid.",
         )
-        go = st.form_submit_button("Search", type="primary", width="stretch")
+        go = st.form_submit_button("Search", type="primary", width="stretch", key="sweep_run")
 
     if go:
         pools = None if mech == (0, 0) else range(max(1, mech[0]), max(1, mech[1]) + 1)
@@ -355,7 +364,7 @@ def _search(scenario: Scenario, seed: int) -> None:
             for key in FACILITY_KEYS:
                 st.session_state[key] = int(best[key])
 
-        st.button("Use this set-up", on_click=use_best)
+        st.button("Use this set-up", on_click=use_best, key="use_best")
     right.plotly_chart(charts.frontier(results, goal.kpi, scenario.facility), width="stretch")
     shown = [
         *FACILITY_KEYS,
@@ -386,7 +395,7 @@ def _what_matters(scenario: Scenario, seed: int) -> None:
             "Model", MODELS, index=1, format_func=MODEL_NAMES.__getitem__, key="sens_model"
         )
         reps = c[3].slider("Days per variant", 2, 30, 8, key="sens_reps")
-        go = st.form_submit_button("Run", type="primary", width="stretch")
+        go = st.form_submit_button("Run", type="primary", width="stretch", key="sens_run")
     if go:
         bar = st.progress(0.0, "Turning the knobs…")
 
@@ -407,6 +416,49 @@ def _what_matters(scenario: Scenario, seed: int) -> None:
     st.caption(
         "Bars are paired differences from the base case, with 95% intervals. "
         "One assumption moves at a time; effects that interact are not captured."
+    )
+
+
+STRESS_SHOWN = ("completion_rate", "balk_rate", "renege_rate", "wait_entered")
+STRESS_LEVELS = (0.25, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 4.0)
+
+
+def _under_pressure(scenario: Scenario, seed: int) -> None:
+    st.markdown(
+        "On a quiet day nobody waits, so how customers feel about waiting hardly matters. "
+        "Raise demand and replay the same days in both models, to see where they part company."
+    )
+    with st.form("stress_form"):
+        c = st.columns([3, 1])
+        levels = c[0].multiselect(
+            "Demand levels (× the usual arrival rate)",
+            STRESS_LEVELS,
+            default=list(DEMANDS),
+            format_func=lambda d: f"×{d:g}",
+            key="stress_levels",
+        )
+        reps = c[1].slider("Days per level", 2, 30, 8, key="stress_reps")
+        go = st.form_submit_button("Run", type="primary", width="stretch", key="stress_run")
+    if go:
+        if not levels:
+            st.warning("Choose at least one demand level.")
+            return
+        bar = st.progress(0.0, "Raising demand…")
+
+        def tick(done: int, total: int) -> None:
+            bar.progress(done / total, f"{done} of {total} model-levels")
+
+        st.session_state["stress_result"] = stress(scenario, levels, seed, reps, progress=tick)
+        bar.empty()
+    if "stress_result" not in st.session_state:
+        return
+    table: pd.DataFrame = st.session_state["stress_result"]
+    for pair in (STRESS_SHOWN[:2], STRESS_SHOWN[2:]):
+        for column, key in zip(st.columns(2), pair, strict=True):
+            column.plotly_chart(charts.stress(table, key), width="stretch")
+    st.caption(
+        "Lines are means over the same days in both models; bands are 95% intervals. "
+        "Demand ×1 is the arrival profile as set; the other settings stay as they are."
     )
 
 
@@ -464,11 +516,12 @@ def main() -> None:
         + f"mean of {reps} days from seed {seed}. n.s.: the paired difference is not significant at 95%."
     )
 
-    one_day, people, many_days, search, matters, data = st.tabs(
+    one_day, people, many_days, pressure, search, matters, data = st.tabs(
         [
             "One day",
             "The customers",
             f"Across {reps} days",
+            "Under pressure",
             "Find a better set-up",
             "What matters",
             "Data",
@@ -500,6 +553,8 @@ def main() -> None:
         right.plotly_chart(charts.utilisation(table), width="stretch")
         st.plotly_chart(charts.money(table), width="stretch")
         st.dataframe(_comparison_table(rec), hide_index=True, width="stretch")
+    with pressure:
+        _under_pressure(scenario, seed)
     with search:
         _search(scenario, seed)
     with matters:

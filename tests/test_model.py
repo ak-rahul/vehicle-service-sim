@@ -96,12 +96,14 @@ class TestArrivalRate:
     def test_peak_bounds_the_rate_everywhere(self) -> None:
         rates = [D.arrivals.rate(t) for t in np.arange(0, 2880, 0.5)]
         assert max(rates) == pytest.approx(D.arrivals.peak)
-        assert min(rates) == pytest.approx(D.arrivals.per_hour / 60)
+        assert min(rates) == 0.0  # no new vehicles in the last two hours
 
     def test_rush_hours_and_daily_repeat(self) -> None:
-        assert D.arrivals.rate(60) == pytest.approx(3 * (D.arrivals.per_hour / 60))
-        assert D.arrivals.rate(150) == pytest.approx(1.5 * (D.arrivals.per_hour / 60))
-        assert D.arrivals.rate(200) == pytest.approx(D.arrivals.per_hour / 60)
+        base = D.arrivals.per_hour / 60
+        assert D.arrivals.rate(60) == pytest.approx(1.5 * base)
+        assert D.arrivals.rate(150) == pytest.approx(base)
+        assert D.arrivals.rate(270) == pytest.approx(1.25 * base)
+        assert D.arrivals.rate(500) == 0.0
         assert D.arrivals.rate(60 + 1440) == D.arrivals.rate(60)
 
 

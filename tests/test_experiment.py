@@ -127,7 +127,7 @@ class TestSweep:
         out = sweep(
             grid([1, 3], [1, 3], [5], [1]), "hybrid", SMALL, reps=2, objective="wait", workers=1
         )
-        assert out["wait_total"].is_monotonic_increasing
+        assert out["wait_entered"].is_monotonic_increasing
 
     def test_processes_and_inline_agree(self) -> None:
         facilities = grid([1, 2], [1], [5], [0])
@@ -241,7 +241,7 @@ def test_dashboard_renders() -> None:
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=180)
     app.run()
     assert not app.exception, app.exception
-    assert len(app.tabs) == 6 and len(app.metric) == 4
+    assert len(app.tabs) == 7 and len(app.metric) == 4
 
     app.slider(key="hours").set_value(4)
     app.slider(key="reps").set_value(3)
@@ -257,12 +257,12 @@ def test_dashboard_renders() -> None:
         ("sweep_reps", 2),
     ):
         app.slider(key=key).set_value(value)
-    app.button[0].click().run()
+    app.button(key="sweep_run").click().run()
     assert not app.exception, app.exception
     objective, results = app.session_state["sweep_result"]
     assert objective == "profit" and len(results) == 8
 
-    app.button[1].click().run()  # "Use this set-up"
+    app.button(key="use_best").click().run()
     assert not app.exception, app.exception
     assert app.session_state["advisors"] == int(results.iloc[0]["advisors"])
 
@@ -272,6 +272,12 @@ def test_dashboard_renders() -> None:
     assert "4 mechanics" in " ".join(c.value for c in app.caption)
 
     app.slider(key="sens_reps").set_value(2)
-    next(b for b in app.button if b.label == "Run").click().run()
+    app.button(key="sens_run").click().run()
     assert not app.exception, app.exception
     assert app.session_state["sens_result"].attrs["kpi"] == "net_profit"
+
+    app.multiselect(key="stress_levels").set_value([0.5, 2.0])
+    app.slider(key="stress_reps").set_value(2)
+    app.button(key="stress_run").click().run()
+    assert not app.exception, app.exception
+    assert sorted(app.session_state["stress_result"]["demand"].unique()) == [0.5, 2.0]
