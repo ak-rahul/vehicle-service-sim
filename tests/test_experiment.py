@@ -1,0 +1,236 @@
+"""KPIs, replications, the sweep, the CLI and the dashboard."""
+
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy import stats
+
+from vssim import params as p
+from vssim.cli import counts, main
+from vssim.engine import Scenario, simulate
+from vssim.experiment import compare, grid, interval, replicate, sweep
+from vssim.kpis import KPI, KPIS, kpis
+
+SMALL = Scenario(horizon=240)
+
+
+class TestKpis:
+    def test_every_kpi_is_reported(self) -> None:
+        assert set(kpis(simulate("hybrid", SMALL))) == {k.key for k in KPIS}
+
+    def test_rates_are_shares_of_arrivals(self) -> None:
+        k = kpis(simulate("des", SMALL, seed=4))
+        assert k["completion_rate"] == pytest.approx(100 * k["completed"] / k["arrivals"])
+        assert k["net_profit"] == pytest.approx(k["revenue"] - k["wages"])
+        assert k["lost_revenue"] == (k["balked"] + k["reneged"]) * p.LOST_PER_WALKOUT
+
+    def test_total_wait_is_per_visit(self) -> None:
+        run = simulate("des", seed=8)
+        done = run.visits[run.visits["outcome"] == "completed"]
+        expected = (done["wait_advisor"] + done["wait_inspection"] + done["wait_bay"]).mean()
+        assert kpis(run)["wait_total"] == pytest.approx(expected)
+
+    def test_an_empty_day_reports_nan_not_zero(self) -> None:
+        k = kpis(simulate("des", Scenario(horizon=0.5), seed=0))
+        assert k["arrivals"] == 0
+        assert math.isnan(k["wait_total"]) and math.isnan(k["completion_rate"])
+
+    def test_formatting(self) -> None:
+        assert KPI["net_profit"].format(-1234.4) == "-$1,234"
+        assert KPI["completion_rate"].format(12.345) == "12.3%"
+        assert KPI["wait_bay"].format(float("nan")) == "—"
+        assert KPI["wait_bay"].format_ci(10, 1.25) == "10.0 ± 1.2 min"
+        assert KPI["wages"].format_ci(3500, 0) == "$3,500"
+
+
+class TestStatistics:
+    def test_interval_matches_scipy(self) -> None:
+        x = np.array([3.0, 5.0, 4.0, 6.0, 7.0])
+        mean, half = interval(x)
+        lo, hi = stats.t.interval(0.95, len(x) - 1, loc=x.mean(), scale=stats.sem(x))
+        assert mean == pytest.approx(x.mean())
+        assert half == pytest.approx((hi - lo) / 2)
+
+    def test_interval_edge_cases(self) -> None:
+        assert all(math.isnan(v) for v in interval([]))
+        assert interval([2.0])[0] == 2.0 and math.isnan(interval([2.0])[1])
+        assert interval([1.0, math.nan, 3.0])[0] == 2.0
+
+    def test_replications_are_indexed_by_seed(self) -> None:
+        days = replicate("des", SMALL, seed=10, reps=3)
+        assert list(days.index) == [10, 11, 12]
+        with pytest.raises(ValueError):
+            replicate("des", SMALL, reps=0)
+
+    def test_compare_pairs_the_models(self) -> None:
+        table = compare(SMALL, seed=1, reps=4)
+        assert list(table.index) == [k.key for k in KPIS]
+        # Same arrivals in both models, so the paired difference is exactly zero.
+        assert table.loc["arrivals", "diff"] == 0
+        assert not table.loc["arrivals", "significant"]
+
+
+class TestSweep:
+    def test_grid(self) -> None:
+        assert len(grid([1, 2], [1], [4, 5, 6], [0, 1])) == 12
+        with pytest.raises(ValueError):
+            grid([], [1], [1], [1])
+        with pytest.raises(ValueError):
+            grid([0], [1], [1], [1])
+
+    def test_ranks_best_first_and_flags_contenders(self) -> None:
+        facilities = grid([1, 2], [2], [4, 7], [1])
+        out = sweep(facilities, "des", SMALL, reps=3, objective="completion", workers=1)
+        assert len(out) == 4
+        assert out["completion_rate"].is_monotonic_decreasing
+        assert out.loc[0, "contender"] and out.loc[0, "gap"] == 0
+        assert (out["gap"].dropna() >= -1e-9).all()
+
+    def test_minimising_objective(self) -> None:
+        out = sweep(
+            grid([1, 3], [1, 3], [5], [1]), "hybrid", SMALL, reps=2, objective="wait", workers=1
+        )
+        assert out["wait_total"].is_monotonic_increasing
+
+    def test_processes_and_inline_agree(self) -> None:
+        facilities = grid([1, 2], [1], [5], [0])
+        inline = sweep(facilities, "des", SMALL, reps=2, workers=1)
+        pooled = sweep(facilities, "des", SMALL, reps=2, workers=2)
+        pd.testing.assert_frame_equal(inline, pooled)
+
+    def test_progress_and_errors(self) -> None:
+        seen: list[tuple[int, int]] = []
+        sweep(
+            grid([1], [1], [5], [0, 1]),
+            "des",
+            SMALL,
+            reps=1,
+            workers=1,
+            progress=lambda d, t: seen.append((d, t)),
+        )
+        assert seen == [(1, 2), (2, 2)]
+        with pytest.raises(ValueError):
+            sweep([], "des")
+        with pytest.raises(ValueError):
+            sweep(grid([1], [1], [5], [0]), objective="speed")
+
+
+class TestCli:
+    def test_counts(self) -> None:
+        assert counts("1,3-5, 8") == [1, 3, 4, 5, 8]
+        for bad in ("", "a", "5-3", "-1"):
+            with pytest.raises(Exception):  # noqa: B017 - argparse raises its own type
+                counts(bad)
+
+    def test_day_writes_everything(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        assert main(["day", "--hours", "3", "--express", "0", "--save", str(tmp_path)]) == 0
+        assert "Completion rate" in capsys.readouterr().out
+        for name in ("des_visits.csv", "hybrid_trace.csv", "kpis.json", "plate.png"):
+            assert (tmp_path / name).stat().st_size > 0
+        assert set(json.loads((tmp_path / "kpis.json").read_text())) == {"DES", "Hybrid"}
+
+    def test_compare_and_sweep(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        assert main(["compare", "--reps", "3", "--hours", "3", "--save", str(tmp_path)]) == 0
+        assert (
+            main(
+                [
+                    "sweep",
+                    "--advisors",
+                    "1-2",
+                    "--inspection",
+                    "1",
+                    "--general",
+                    "5",
+                    "--express",
+                    "1",
+                    "--reps",
+                    "2",
+                    "--hours",
+                    "3",
+                    "--jobs",
+                    "1",
+                    "--save",
+                    str(tmp_path),
+                ]
+            )
+            == 0
+        )
+        out = capsys.readouterr().out
+        assert "Hybrid - DES" in out and "cannot be told apart" in out
+        assert (tmp_path / "compare.csv").exists() and (tmp_path / "sweep.csv").exists()
+
+    def test_plate(self, tmp_path: Path) -> None:
+        assert main(["plate", str(tmp_path / "p.svg"), "--hours", "2", "--caption", "a test"]) == 0
+        assert (tmp_path / "p.svg").read_text(encoding="utf-8").startswith("<?xml")
+
+    def test_short_flags(self, capsys: pytest.CaptureFixture[str]) -> None:
+        assert (
+            main(
+                [
+                    "day",
+                    "-a",
+                    "3",
+                    "-g",
+                    "6",
+                    "-e",
+                    "0",
+                    "-H",
+                    "2",
+                    "-d",
+                    "0.5",
+                    "-o",
+                    "-s",
+                    "7",
+                    "-m",
+                    "des",
+                ]
+            )
+            == 0
+        )
+        assert "3 advisors" in capsys.readouterr().out
+
+    def test_bad_input_exits_cleanly(self) -> None:
+        with pytest.raises(SystemExit):
+            main(["day", "--advisors", "0"])
+        with pytest.raises(SystemExit):
+            main(["sweep", "--advisors", "0"])
+
+
+def test_dashboard_renders() -> None:
+    from streamlit.testing.v1 import AppTest
+
+    app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=180)
+    app.run()
+    assert not app.exception, app.exception
+    assert len(app.tabs) == 5 and len(app.metric) == 4
+
+    app.slider(key="hours").set_value(4)
+    app.slider(key="reps").set_value(3)
+    app.number_input(key="express_bays").set_value(0)
+    app.run()
+    assert not app.exception, app.exception
+
+    for key, value in (
+        ("sweep_advisors", (1, 2)),
+        ("sweep_inspection", (1, 1)),
+        ("sweep_general", (4, 5)),
+        ("sweep_express", (0, 1)),
+        ("sweep_reps", 2),
+    ):
+        app.slider(key=key).set_value(value)
+    app.button[0].click().run()
+    assert not app.exception, app.exception
+    objective, results = app.session_state["sweep_result"]
+    assert objective == "profit" and len(results) == 8
+
+    app.button[1].click().run()  # "Use this set-up"
+    assert not app.exception, app.exception
+    assert app.session_state["advisors"] == int(results.iloc[0]["advisors"])

@@ -1,6 +1,27 @@
+# Environments
 .venv/
+.python-version
+
+# Python
 __pycache__/
-*.pyc
-outputs/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Tooling
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Outputs of `vssim … --out`
+outputs/
+
+# OS and editors
 .DS_Store
+Thumbs.db
+.vscode/
+.idea/

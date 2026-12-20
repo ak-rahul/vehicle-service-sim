@@ -1,0 +1,152 @@
+"""The simulation: reproducibility, conservation, and the queueing it claims to do."""
+
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from vssim import params as p
+from vssim.engine import MODELS, OUTCOMES, Scenario, simulate
+from vssim.kpis import kpis
+
+
+@pytest.fixture(scope="module", params=MODELS)
+def run(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
+    return simulate(request.param, Scenario(), seed=11)
+
+
+def test_same_seed_same_day() -> None:
+    a, b = simulate("hybrid", seed=5), simulate("hybrid", seed=5)
+    pd.testing.assert_frame_equal(a.visits, b.visits)
+    pd.testing.assert_frame_equal(a.trace, b.trace)
+
+
+def test_different_seeds_differ() -> None:
+    assert not simulate("des", seed=1).visits.equals(simulate("des", seed=2).visits)
+
+
+def test_both_models_see_the_same_arrivals_and_jobs() -> None:
+    des, hyb = simulate("des", seed=9).visits, simulate("hybrid", seed=9).visits
+    cols = ["vehicle", "arrived", "personality", "express", "repairable", "patience"]
+    pd.testing.assert_frame_equal(des[cols], hyb[cols])
+
+
+def test_every_arrival_has_exactly_one_outcome(run) -> None:  # type: ignore[no-untyped-def]
+    v = run.visits
+    assert set(v["outcome"]) <= set(OUTCOMES)
+    assert v["vehicle"].is_unique
+    k = kpis(run)
+    assert k["completed"] + k["balked"] + k["reneged"] + k["in_system"] == k["arrivals"]
+
+
+def test_timelines_are_consistent(run) -> None:  # type: ignore[no-untyped-def]
+    v = run.visits
+    left = v[v["outcome"] != "in_system"]
+    assert (left["left"] >= left["arrived"]).all()
+    assert (left["left"] <= run.horizon).all()
+    assert v.loc[v["outcome"] == "in_system", "left"].isna().all()
+    balked = v[v["outcome"] == "balked"]
+    assert (balked["left"] == balked["arrived"]).all()
+    done = v[v["outcome"] == "completed"]
+    assert done[["wait_advisor", "wait_inspection", "wait_bay"]].notna().all().all()
+    assert (done[["wait_advisor", "wait_inspection", "wait_bay"]] >= 0).all().all()
+    reneged = v[v["outcome"] == "reneged"]
+    assert reneged["gave_up_after"].notna().all()
+    assert reneged["stage"].isin(["Advisor", "Inspection", "General", "Express"]).all()
+
+
+def test_revenue_only_for_finished_repairs(run) -> None:  # type: ignore[no-untyped-def]
+    v = run.visits
+    assert (v.loc[~v["repaired"], "revenue"] == 0).all()
+    assert (v.loc[v["repaired"], "revenue"] > 0).all()
+
+
+def test_capacity_is_never_exceeded(run) -> None:  # type: ignore[no-untyped-def]
+    f = run.facility
+    caps = {
+        "Advisor": f.advisors,
+        "Inspection": f.inspection_bays,
+        "General": f.general_bays,
+        "Express": f.express_bays,
+    }
+    for stage, cap in caps.items():
+        assert run.trace[f"busy_{stage}"].max() <= cap
+        assert (run.trace[f"q_{stage}"] >= 0).all()
+
+
+def test_des_customers_give_up_exactly_when_patience_runs_out() -> None:
+    v = simulate("des", seed=3).visits
+    r = v[v["outcome"] == "reneged"]
+    assert len(r) > 0
+    expected = np.maximum(r["patience"], p.PATIENCE_FLOOR)
+    np.testing.assert_allclose(r["gave_up_after"], expected, rtol=1e-9)
+
+
+def test_hybrid_customers_are_never_more_patient_than_des_ones() -> None:
+    v = simulate("hybrid", seed=3).visits
+    r = v[v["outcome"] == "reneged"]
+    assert len(r) > 0
+    assert (r["gave_up_after"] <= np.maximum(r["patience"], p.PATIENCE_FLOOR) + 1e-9).all()
+    assert (r["mood_end"] <= r["mood_start"]).all()
+
+
+def test_no_express_bays_routes_small_jobs_to_general_bays() -> None:
+    run = simulate("hybrid", Scenario(facility=p.Facility(express_bays=0)), seed=4)
+    v = run.visits
+    assert v["express"].any()
+    assert set(v["bay"].dropna()) == {"General"}
+    assert run.trace["busy_Express"].eq(0).all()
+    assert np.isnan(kpis(run)["util_express"])
+
+
+def test_overtime_empties_the_building_and_pays_for_it() -> None:
+    normal = simulate("des", Scenario(), seed=2)
+    late = simulate("des", Scenario(overtime=True), seed=2)
+    assert (late.visits["outcome"] != "in_system").all()
+    assert late.closed_at >= late.horizon
+    assert kpis(late)["overtime"] == pytest.approx(late.closed_at - late.horizon)
+    assert kpis(late)["wages"] > kpis(normal)["wages"]
+    # Arrivals stop at closing either way.
+    assert late.visits["arrived"].max() < late.horizon
+    assert len(late.visits) == len(normal.visits)
+
+
+def test_overtime_on_an_empty_building_closes_on_time() -> None:
+    quiet = Scenario(facility=p.Facility(5, 5, 30, 5), horizon=60, demand=0.05, overtime=True)
+    run = simulate("des", quiet, seed=0)
+    assert run.closed_at >= 60
+
+
+def test_arrivals_follow_the_rate_profile() -> None:
+    """Mean arrivals over many days ≈ ∫λ(t)dt, within sampling error."""
+    horizon = 600
+    expected = sum(p.arrival_rate(t + 0.5) for t in range(horizon))
+    counts = [len(simulate("des", Scenario(horizon=horizon), seed=s).visits) for s in range(60)]
+    assert np.mean(counts) == pytest.approx(expected, rel=0.05)
+
+
+def test_demand_scales_arrivals() -> None:
+    def mean_arrivals(demand: float) -> float:
+        return float(
+            np.mean(
+                [len(simulate("des", Scenario(demand=demand), seed=s).visits) for s in range(20)]
+            )
+        )
+
+    assert mean_arrivals(2.0) / mean_arrivals(1.0) == pytest.approx(2.0, rel=0.1)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error"),
+    [({"model": "abm"}, ValueError), ({"seed": -1}, ValueError), ({"seed": 1.5}, ValueError)],
+)
+def test_rejects_bad_arguments(kwargs: dict[str, object], error: type[Exception]) -> None:
+    with pytest.raises(error):
+        simulate(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("kwargs", [{"horizon": 0}, {"demand": 0}, {"demand": -1}])
+def test_scenario_validation(kwargs: dict[str, float]) -> None:
+    with pytest.raises(ValueError):
+        Scenario(**kwargs)  # type: ignore[arg-type]
