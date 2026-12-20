@@ -39,9 +39,22 @@ OUTCOME_LABELS = {
     "reneged": "Reneged",
     "in_system": "Still inside",
 }
-# Personalities are ordered (most to least patient), so they get one hue, light to deep,
-# kept apart from the outcome colours they appear beside.
-PERSONALITY_COLOURS = dict(zip(p.PERSONALITY_NAMES, ("#d6c9f5", "#9a80e6", "#6a46d6"), strict=True))
+# Personalities are ordered (most to least patient by default), so they get one hue,
+# light to deep, kept apart from the outcome colours they appear beside.
+PERSONALITY_RAMP = {
+    1: ("#9a80e6",),
+    2: ("#c4b3f2", "#6a46d6"),
+    3: ("#d6c9f5", "#9a80e6", "#6a46d6"),
+    4: ("#e3dafa", "#b39ced", "#8462df", "#5a36c4"),
+}
+# Sensitivity: the assumption turned down, and turned up (validated on SURFACE).
+TURN_COLOURS = {"low": "#2a9fd0", "high": "#c98a1a"}
+
+
+def personality_colours(params: p.Params) -> dict[str, str]:
+    names = params.customers.names
+    return dict(zip(names, PERSONALITY_RAMP[len(names)], strict=True))
+
 
 FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif'
 
@@ -108,16 +121,20 @@ def outcomes(runs: Sequence[Run]) -> go.Figure:
 
 def queues(runs: Sequence[Run]) -> go.Figure:
     """Queue length at each stage through the day, one small panel per stage."""
-    stages = [s for s in STAGES if s != "Express" or all(r.facility.express_bays for r in runs)]
+    stages = [s for s in STAGES if all(r.trace[f"on_{s}"].any() for r in runs)]
+    titles = {
+        "Advisor": "waiting for an advisor",
+        "Inspection": "waiting for inspection",
+        "General": "waiting for a general bay",
+        "Express": "waiting for an express bay",
+        "Mechanic": "in a bay, waiting for a mechanic",
+    }
     fig = make_subplots(
         rows=len(stages),
         cols=1,
         shared_xaxes=True,
         vertical_spacing=0.06,
-        subplot_titles=[
-            f"waiting for {s.lower()}" + (" bay" if s in ("General", "Express") else "")
-            for s in stages
-        ],
+        subplot_titles=[titles[s] for s in stages],
     )
     for i, stage in enumerate(stages, start=1):
         for run in runs:
@@ -148,7 +165,10 @@ def waits(runs: Sequence[Run]) -> go.Figure:
             ("Advisor", "wait_advisor"),
             ("Inspection", "wait_inspection"),
             ("Bay", "wait_bay"),
+            ("Mechanic", "wait_mechanic"),
         ):
+            if v[column].isna().all():
+                continue
             values = v[column].dropna().astype(float)
             fig.add_box(
                 x=values,
@@ -167,7 +187,9 @@ def waits(runs: Sequence[Run]) -> go.Figure:
             )
     fig.update_layout(boxmode="group")
     fig.update_yaxes(
-        categoryorder="array", categoryarray=["Bay", "Inspection", "Advisor"], showgrid=False
+        categoryorder="array",
+        categoryarray=["Mechanic", "Bay", "Inspection", "Advisor"],
+        showgrid=False,
     )
     fig.update_xaxes(
         title_text="minutes queued (vehicles served at that stage)", rangemode="tozero"
@@ -177,20 +199,43 @@ def waits(runs: Sequence[Run]) -> go.Figure:
 
 def utilisation(table: pd.DataFrame) -> go.Figure:
     """Share of each resource in use, from :func:`vssim.experiment.compare`'s output."""
-    keys = ["util_advisor", "util_inspection", "util_general", "util_express"]
-    labels = ["Advisors", "Inspection", "General bays", "Express bays"]
-    return _paired_bars(table, keys, labels, "How busy each resource was", "% of the day in use")
+    keys = ["util_advisor", "util_inspection", "util_general", "util_express", "util_mechanic"]
+    labels = ["Advisors", "Inspection", "General bays", "Express bays", "Mechanics"]
+    return _paired_bars(
+        table, keys, labels, "How busy each resource was", "% of on-duty time in use"
+    )
 
 
 def stage_waits(table: pd.DataFrame) -> go.Figure:
-    keys = ["wait_advisor", "wait_inspection", "wait_bay", "wait_total"]
-    labels = ["Advisor", "Inspection", "Bay", "Total per completed visit"]
+    keys = [
+        "wait_advisor",
+        "wait_inspection",
+        "wait_bay",
+        "wait_mechanic",
+        "wait_total",
+        "wait_entered",
+    ]
+    labels = [
+        "Advisor",
+        "Inspection",
+        "Bay",
+        "Mechanic",
+        "Total per completed visit",
+        "Per vehicle that came in",
+    ]
     return _paired_bars(table, keys, labels, "Mean wait, with 95% confidence intervals", "minutes")
 
 
 def money(table: pd.DataFrame) -> go.Figure:
-    keys = ["revenue", "wages", "net_profit", "lost_revenue"]
-    labels = ["Revenue", "Wages", "Net profit", "Lost to walk-outs"]
+    keys = ["revenue", "wages", "bay_costs", "net_profit", "goodwill", "net_value"]
+    labels = [
+        "Revenue",
+        "Wages",
+        "Bay running costs",
+        "Net profit",
+        "Future margin lost",
+        "Profit after goodwill",
+    ]
     return _paired_bars(
         table, keys, labels, "The day in dollars, with 95% confidence intervals", "$"
     )
@@ -203,7 +248,9 @@ def _paired_bars(
     present = [
         (k, lab)
         for k, lab in zip(keys, labels, strict=True)
-        if k in table.index and table.loc[k, ["des", "hybrid"]].notna().any()
+        if k in table.index
+        and table.loc[k, ["des", "hybrid"]].notna().any()
+        and table.loc[k, ["des", "hybrid"]].astype(float).abs().sum() > 0
     ]
     for column, name in (("des", "DES"), ("hybrid", "Hybrid")):
         rows = table.loc[[k for k, _ in present]]
@@ -247,7 +294,9 @@ def by_personality(runs: Sequence[Run]) -> go.Figure:
         share = (
             pd.crosstab(
                 run.visits["personality"], run.visits["outcome"], normalize="index"
-            ).reindex(index=list(p.PERSONALITY_NAMES), columns=list(OUTCOMES), fill_value=0.0)
+            ).reindex(
+                index=list(run.params.customers.names), columns=list(OUTCOMES), fill_value=0.0
+            )
             * 100
         )
         for outcome in OUTCOMES:
@@ -282,7 +331,9 @@ def moods(run: Run) -> go.Figure:
     """How each personality's mood moved from arrival to departure (hybrid only)."""
     fig = go.Figure()
     v = run.visits.dropna(subset=["mood_start", "mood_end"])
-    for name in p.PERSONALITY_NAMES:
+    colours = personality_colours(run.params)
+    upset = run.params.customers.upset_below
+    for name in run.params.customers.names:
         sub = v[v["personality"] == name]
         fig.add_scatter(
             x=sub["mood_start"],
@@ -290,7 +341,7 @@ def moods(run: Run) -> go.Figure:
             mode="markers",
             name=name,
             marker={
-                "color": PERSONALITY_COLOURS[name],
+                "color": colours[name],
                 "size": 8,
                 "opacity": 0.85,
                 "line": {"color": SURFACE, "width": 1},
@@ -308,10 +359,10 @@ def moods(run: Run) -> go.Figure:
         hoverinfo="skip",
         showlegend=False,
     )
-    fig.add_hline(y=p.UPSET_BELOW, line={"color": AXIS, "width": 1})
+    fig.add_hline(y=upset, line={"color": AXIS, "width": 1})
     fig.add_annotation(
         x=0.02,
-        y=p.UPSET_BELOW,
+        y=upset,
         text="upset: balks sooner",
         showarrow=False,
         yanchor="bottom",
@@ -350,7 +401,11 @@ def hourly(runs: Sequence[Run]) -> go.Figure:
     fig.add_vline(x=runs[0].horizon / 60 - 0.5, line={"color": INK_2, "width": 1, "dash": "dot"})
     fig.update_xaxes(title_text="hour since opening", dtick=1)
     fig.update_yaxes(title_text="vehicles")
-    return _style(fig, "Arrivals and completions by the hour", height=340)
+    _style(fig, "Arrivals and completions by the hour", height=380)
+    fig.update_layout(  # below the plot: the title needs the width in a narrow column
+        legend={"yanchor": "top", "y": -0.3, "xanchor": "left", "x": 0}, margin={"b": 40}
+    )
+    return fig
 
 
 # ─── The sweep ─────────────────────────────────────────────────────────────────
@@ -360,7 +415,9 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
     """Every facility tried: head-count against the objective, best marked."""
     fig = go.Figure()
     label = KPI[kpi].label
-    custom = results[["advisors", "inspection_bays", "general_bays", "express_bays"]].to_numpy()
+    custom = results[
+        ["advisors", "inspection_bays", "general_bays", "express_bays", "mechanics"]
+    ].to_numpy()
     fig.add_scatter(
         x=results["staff"],
         y=results[kpi],
@@ -380,7 +437,8 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
             "width": 0,
         },
         customdata=custom,
-        hovertemplate="%{customdata[0]} adv · %{customdata[1]} insp · %{customdata[2]} gen · %{customdata[3]} exp<br>"
+        hovertemplate="%{customdata[0]} adv · %{customdata[1]} insp · %{customdata[2]} gen · "
+        "%{customdata[3]} exp · %{customdata[4]} mech (0: one per bay)<br>"
         + label
         + ": %{y:,.1f}<extra></extra>",
     )
@@ -404,6 +462,7 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
             & (results["inspection_bays"] == current.inspection_bays)
             & (results["general_bays"] == current.general_bays)
             & (results["express_bays"] == current.express_bays)
+            & (results["mechanics"] == (current.mechanics or 0))
         ]
         if not match.empty:
             fig.add_scatter(
@@ -417,3 +476,38 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
     fig.update_xaxes(title_text="staff on shift", dtick=1)
     fig.update_yaxes(title_text=label)
     return _style(fig, f"{label} against head-count", height=420)
+
+
+# ─── Sensitivity ───────────────────────────────────────────────────────────────
+
+
+def tornado(table: pd.DataFrame) -> go.Figure:
+    """How far the KPI moves when each assumption is turned down and up.
+
+    ``table`` is :func:`vssim.experiment.sensitivity`'s output, biggest swing first.
+    """
+    kpi = KPI[table.attrs["kpi"]]
+    pct = round(100 * table.attrs["change"])
+    fig = go.Figure()
+    for side, sign in (("low", "−"), ("high", "+")):
+        values = table[side].astype(float)
+        cis = table[f"{side}_ci"].astype(float).fillna(0.0)
+        fig.add_bar(
+            name=f"assumption {sign}{pct}%",
+            y=table["label"],
+            x=values,
+            orientation="h",
+            marker={"color": TURN_COLOURS[side], "line": {"color": SURFACE, "width": 2}},
+            error_x={"type": "data", "array": cis, "color": INK_2, "thickness": 1.2, "width": 4},
+            customdata=[[kpi.format_ci(v, c)] for v, c in zip(values, cis, strict=True)],
+            hovertemplate=f"%{{y}} {sign}{pct}%: %{{customdata[0]}}<extra></extra>",
+        )
+    fig.add_vline(x=0, line={"color": AXIS, "width": 1})
+    fig.update_layout(barmode="group")
+    fig.update_yaxes(autorange="reversed", showgrid=False)
+    fig.update_xaxes(title_text=f"change in {kpi.label.lower()} ({kpi.unit or 'count'})")
+    return _style(
+        fig,
+        f"What moves {kpi.label.lower()}: each assumption ±{pct}%",
+        height=120 + 46 * len(table),
+    )

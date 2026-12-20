@@ -1,8 +1,11 @@
 """``vssim``: run the simulation from a terminal.
 
 vssim day                     one day, both models, every KPI
-vssim compare --reps 30       DES against hybrid over 30 paired days, with 95 % CIs
-vssim sweep --general 4-8     search facilities for the best set-up
+vssim compare -r 30           DES against hybrid over 30 paired days, with 95 % CIs
+vssim sweep -g 4-8 -f         search set-ups for the best one, dropping clear losers early
+vssim sens                    which assumption moves profit the most
+vssim config > centre.toml    the built-in centre as a file; run it with -c centre.toml
+vssim fit visits.csv          fit arrivals and repair times to your own records
 vssim plate docs/img/plate.png
 """
 
@@ -13,15 +16,17 @@ import json
 import logging
 import math
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
 
 from vssim import __version__
+from vssim import config as cfg
 from vssim import params as p
 from vssim.engine import MODEL_NAMES, MODELS, Run, Scenario, simulate
-from vssim.experiment import OBJECTIVES, compare, grid, sweep
+from vssim.experiment import OBJECTIVES, compare, grid, sensitivity, sweep
 from vssim.kpis import KPI, KPIS, kpis
 
 log = logging.getLogger("vssim")
@@ -72,46 +77,31 @@ def counts(text: str) -> list[int]:
 
 
 def _scenario_args(parser: argparse.ArgumentParser, facility: bool = True) -> None:
-    group = parser.add_argument_group("the day")
+    """Options that describe the day. Each overrides the centre file, if one is given."""
+    group = parser.add_argument_group("the day (each overrides the centre file)")
+    group.add_argument(
+        "-c", "--config", type=Path, metavar="FILE", help="a centre file (see `vssim config`)"
+    )
     if facility:
         d = p.Facility()
+        for short, long, kind, default, text in (
+            ("-a", "--advisors", _positive_int, d.advisors, "service advisors"),
+            ("-i", "--inspection", _positive_int, d.inspection_bays, "inspection bays"),
+            ("-g", "--general", _positive_int, d.general_bays, "general repair bays"),
+            ("-e", "--express", _count, d.express_bays, "express bays, 0 allowed"),
+        ):
+            group.add_argument(short, long, type=kind, metavar="N", help=f"{text} ({default})")
         group.add_argument(
-            "-a",
-            "--advisors",
-            type=_positive_int,
-            default=d.advisors,
-            metavar="N",
-            help=f"service advisors ({d.advisors})",
-        )
-        group.add_argument(
-            "-i",
-            "--inspection",
-            type=_positive_int,
-            default=d.inspection_bays,
-            metavar="N",
-            help=f"inspection bays ({d.inspection_bays})",
-        )
-        group.add_argument(
-            "-g",
-            "--general",
-            type=_positive_int,
-            default=d.general_bays,
-            metavar="N",
-            help=f"general repair bays ({d.general_bays})",
-        )
-        group.add_argument(
-            "-e",
-            "--express",
+            "-M",
+            "--mechanics",
             type=_count,
-            default=d.express_bays,
             metavar="N",
-            help=f"express bays, 0 allowed ({d.express_bays})",
+            help="a shared pool of mechanics; 0 for one per bay (0)",
         )
     group.add_argument(
         "-H",
         "--hours",
         type=_positive_float,
-        default=p.HORIZON / 60,
         metavar="H",
         help=f"hours the doors are open ({p.HORIZON / 60:g})",
     )
@@ -119,23 +109,38 @@ def _scenario_args(parser: argparse.ArgumentParser, facility: bool = True) -> No
         "-d",
         "--demand",
         type=_positive_float,
-        default=1.0,
         metavar="X",
         help="arrival-rate multiplier: 1.2 is a busy day (1)",
     )
     group.add_argument(
         "-o",
         "--overtime",
-        action="store_true",
+        action="store_const",
+        const=True,
         help="after closing, finish the work already inside",
     )
     group.add_argument("-s", "--seed", type=_count, default=p.SEED, help=f"random seed ({p.SEED})")
 
 
-def _scenario(args: argparse.Namespace, facility: p.Facility | None = None) -> Scenario:
-    facility = facility or p.Facility(args.advisors, args.inspection, args.general, args.express)
-    return Scenario(
-        facility=facility, horizon=args.hours * 60, demand=args.demand, overtime=args.overtime
+def _scenario(args: argparse.Namespace, facility: bool = True) -> Scenario:
+    """The centre file (or the built-in centre), with any options given applied on top."""
+    base = cfg.load(args.config) if args.config else Scenario()
+    f = base.facility
+    if facility:
+        mechanics = f.mechanics if args.mechanics is None else (args.mechanics or None)
+        f = p.Facility(
+            f.advisors if args.advisors is None else args.advisors,
+            f.inspection_bays if args.inspection is None else args.inspection,
+            f.general_bays if args.general is None else args.general,
+            f.express_bays if args.express is None else args.express,
+            mechanics,
+        )
+    return replace(
+        base,
+        facility=f,
+        horizon=base.horizon if args.hours is None else args.hours * 60,
+        demand=base.demand if args.demand is None else args.demand,
+        overtime=base.overtime if args.overtime is None else args.overtime,
     )
 
 
@@ -170,34 +175,60 @@ def build_parser() -> argparse.ArgumentParser:
     cmp.add_argument("--save", type=Path, metavar="DIR", help="write the table here as CSV")
 
     sw = sub.add_parser("sweep", help="try many set-ups and rank them")
+    for short, long, default, text in (
+        ("-a", "--advisors", [1, 2, 3], "advisor counts to try, e.g. 1,2 or 1-3 (1-3)"),
+        ("-i", "--inspection", [1, 2, 3], "(1-3)"),
+        ("-g", "--general", [4, 5, 6, 7, 8], "(4-8)"),
+        ("-e", "--express", [0, 1, 2], "(0-2)"),
+    ):
+        sw.add_argument(short, long, type=counts, default=default, metavar="LIST", help=text)
     sw.add_argument(
-        "-a",
-        "--advisors",
+        "-M",
+        "--mechanics",
         type=counts,
-        default=[1, 2, 3],
         metavar="LIST",
-        help="counts to try, e.g. 1,2 or 1-3 (1-3)",
+        help="pool sizes to try; leave out for one mechanic per bay",
     )
     sw.add_argument(
-        "-i", "--inspection", type=counts, default=[1, 2, 3], metavar="LIST", help="(1-3)"
-    )
-    sw.add_argument(
-        "-g", "--general", type=counts, default=[4, 5, 6, 7, 8], metavar="LIST", help="(4-8)"
-    )
-    sw.add_argument("-e", "--express", type=counts, default=[0, 1, 2], metavar="LIST", help="(0-2)")
-    sw.add_argument(
-        "-b",
-        "--best",
-        choices=sorted(OBJECTIVES),
-        default="profit",
-        help="what best means (profit)",
+        "-b", "--best", choices=list(OBJECTIVES), default="profit", help="what best means (profit)"
     )
     sw.add_argument("-m", "--model", choices=MODELS, default="hybrid")
     sw.add_argument("-r", "--reps", type=_positive_int, default=5, help="days per set-up (5)")
+    sw.add_argument(
+        "-f",
+        "--fast",
+        action="store_true",
+        help="race: drop set-ups clearly worse than the leader early",
+    )
     sw.add_argument("-j", "--jobs", type=_positive_int, help="processes to use (every core)")
     sw.add_argument("-n", "--top", type=_positive_int, default=10, help="rows to print (10)")
     _scenario_args(sw, facility=False)
     sw.add_argument("--save", type=Path, metavar="DIR", help="write every result here as CSV")
+
+    se = sub.add_parser(
+        "sens", aliases=["sensitivity"], help="which assumption moves the result most"
+    )
+    se.add_argument(
+        "-k", "--kpi", choices=list(OBJECTIVES), default="profit", help="what to watch (profit)"
+    )
+    se.add_argument("-x", "--change", type=float, default=0.2, help="how far to turn each (0.2)")
+    se.add_argument("-m", "--model", choices=MODELS, default="hybrid")
+    se.add_argument("-r", "--reps", type=_positive_int, default=10, help="days per variant (10)")
+    se.add_argument("-j", "--jobs", type=_positive_int, help="processes to use (every core)")
+    _scenario_args(se)
+    se.add_argument("--save", type=Path, metavar="DIR", help="write the table here as CSV")
+
+    co = sub.add_parser("config", help="print the centre as a file to edit and run with -c")
+    co.add_argument("path", type=Path, nargs="?", help="write here instead of printing")
+    _scenario_args(co)
+
+    fi = sub.add_parser("fit", help="fit arrivals and repair times to your own visit records")
+    fi.add_argument("data", type=Path, help="a CSV with one row per visit")
+    fi.add_argument("-o", "--out", type=Path, metavar="FILE", help="write the centre file here")
+    fi.add_argument("--arrived", default="arrived", metavar="COL", help="arrival time (arrived)")
+    fi.add_argument("--started", metavar="COL", help="when work started")
+    fi.add_argument("--finished", metavar="COL", help="when work finished")
+    fi.add_argument("-c", "--config", type=Path, metavar="FILE", help="start from this centre")
 
     pl = sub.add_parser("plate", help="draw one day, both models, as a printed plate")
     pl.add_argument(
@@ -207,7 +238,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("plate.png"),
         help="output file: .png, .svg or .pdf (plate.png)",
     )
-    pl.add_argument("-c", "--caption", help="a line of italic text above the plate")
+    pl.add_argument("--caption", help="a line of italic text above the plate")
     _scenario_args(pl)
     return parser
 
@@ -216,9 +247,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _kpi_table(results: dict[str, dict[str, float]]) -> str:
-    rows = [[k.label, *(k.format(r[k.key]) for r in results.values())] for k in KPIS]
+    rows = [
+        [k.label, *(k.format(r[k.key]) for r in results.values())]
+        for k in KPIS
+        if not all(math.isnan(r[k.key]) for r in results.values())
+    ]
     frame = pd.DataFrame(rows, columns=["", *results.keys()]).set_index("")
     return frame.to_string()
+
+
+def _describe(scenario: Scenario) -> str:
+    text = (
+        f"{scenario.facility.label()} · {scenario.horizon / 60:g} h · demand ×{scenario.demand:g}"
+    )
+    if scenario.shifts:
+        text += " · shifts: " + ", ".join(s.label() for s in scenario.shifts)
+    return text
 
 
 def _write_run(run: Run, out: Path) -> None:
@@ -233,9 +277,7 @@ def cmd_day(args: argparse.Namespace) -> int:
     models = MODELS if args.model == "both" else (args.model,)
     runs = [simulate(m, scenario, args.seed) for m in models]
     results = {r.name: kpis(r) for r in runs}
-    print(
-        f"\n{scenario.facility.label()} · {scenario.horizon / 60:g} h · demand ×{scenario.demand:g} · seed {args.seed}\n"
-    )
+    print(f"\n{_describe(scenario)} · seed {args.seed}\n")
     print(_kpi_table(results))
     if args.save:
         for run in runs:
@@ -243,6 +285,7 @@ def cmd_day(args: argparse.Namespace) -> int:
         (args.save / "kpis.json").write_text(
             json.dumps(results, indent=2, allow_nan=True) + "\n", encoding="utf-8"
         )
+        cfg.save(scenario, args.save / "centre.toml")
         from vssim.plate import draw
 
         draw(runs, args.save / "plate.png")
@@ -250,20 +293,18 @@ def cmd_day(args: argparse.Namespace) -> int:
     return 0
 
 
-def _pm(kpi: str, mean: float, half: float) -> str:
-    return KPI[kpi].format_ci(mean, half)
-
-
 def cmd_compare(args: argparse.Namespace) -> int:
     scenario = _scenario(args)
     table = compare(scenario, args.seed, args.reps)
     print(
-        f"\n{scenario.facility.label()} · {args.reps} paired days from seed {args.seed} · mean ± 95% CI\n"
+        f"\n{_describe(scenario)} · {args.reps} paired days from seed {args.seed} · mean ± 95% CI\n"
     )
     rows = []
     records: dict[str, dict[str, float]] = table.to_dict("index")  # type: ignore[assignment]
     for k in KPIS:
         r = records[k.key]
+        if math.isnan(r["des"]) and math.isnan(r["hybrid"]):
+            continue
         sign = "+" if r["diff"] > 0 else ""
         diff = (
             ""
@@ -273,8 +314,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
         rows.append(
             [
                 k.label,
-                _pm(k.key, r["des"], r["des_ci"]),
-                _pm(k.key, r["hybrid"], r["hybrid_ci"]),
+                k.format_ci(r["des"], r["des_ci"]),
+                k.format_ci(r["hybrid"], r["hybrid_ci"]),
                 diff,
             ]
         )
@@ -289,21 +330,27 @@ def cmd_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _progress(args: argparse.Namespace, what: str) -> Callable[[int, int], None]:
+    def report(done: int, total: int) -> None:
+        if args.verbose:
+            log.info("%d/%d %s", done, total, what)
+
+    return report
+
+
 def cmd_sweep(args: argparse.Namespace) -> int:
     for name in ("advisors", "inspection", "general"):
         if min(getattr(args, name)) < 1:
             raise SystemExit(f"vssim sweep: --{name} needs counts of at least 1")
-    facilities = grid(args.advisors, args.inspection, args.general, args.express)
-    scenario = Scenario(horizon=args.hours * 60, demand=args.demand, overtime=args.overtime)
+    if args.mechanics is not None and min(args.mechanics) < 1:
+        raise SystemExit("vssim sweep: --mechanics needs pool sizes of at least 1")
+    facilities = grid(args.advisors, args.inspection, args.general, args.express, args.mechanics)
+    scenario = _scenario(args, facility=False)
     goal = OBJECTIVES[args.best]
     print(
-        f"\nsweeping {len(facilities)} facilities × {args.reps} days ({MODEL_NAMES[args.model]}), best {goal.label.lower()} first\n"
+        f"\nsweeping {len(facilities)} set-ups × up to {args.reps} days "
+        f"({MODEL_NAMES[args.model]}{', racing' if args.fast else ''}), best {goal.label.lower()} first\n"
     )
-
-    def progress(done: int, total: int) -> None:
-        if args.verbose:
-            log.info("%d/%d facilities", done, total)
-
     results = sweep(
         facilities,
         args.model,
@@ -312,34 +359,107 @@ def cmd_sweep(args: argparse.Namespace) -> int:
         args.reps,
         args.best,
         args.jobs,
-        progress,
+        _progress(args, "facility-days"),
+        screen=args.fast,
     )
     show = [
         "advisors",
         "inspection_bays",
         "general_bays",
         "express_bays",
+        *(["mechanics"] if args.mechanics else []),
         "staff",
         goal.kpi,
         f"{goal.kpi}_ci",
         "net_profit",
-        "wait_total",
+        "wait_entered",
         "completion_rate",
-        "renege_rate",
+        *(["days"] if args.fast else []),
         "contender",
     ]
     show = list(dict.fromkeys(show))
     print(results[show].head(args.top).round(2).to_string())
     tied = int(results["contender"].sum())
     print(
-        f"\n{tied} of {len(results)} facilities cannot be told apart from the best at 95% "
-        f"(paired over {args.reps} days)."
+        f"\n{tied} of {len(results)} set-ups cannot be told apart from the best at 95%."
         + (" Raise --reps to narrow the field." if tied > 1 else "")
     )
+    if args.fast:
+        used, full = int(results["days"].sum()), len(results) * args.reps
+        print(f"Racing simulated {used} of {full} facility-days ({100 * used / full:.0f}%).")
     if args.save:
         args.save.mkdir(parents=True, exist_ok=True)
         results.to_csv(args.save / "sweep.csv", index=False)
         print(f"\nwrote {args.save / 'sweep.csv'}")
+    return 0
+
+
+def cmd_sens(args: argparse.Namespace) -> int:
+    scenario = _scenario(args)
+    kpi = OBJECTIVES[args.kpi].kpi
+    table = sensitivity(
+        scenario,
+        args.model,
+        kpi,
+        args.change,
+        args.seed,
+        args.reps,
+        workers=args.jobs,
+        progress=_progress(args, "variants"),
+    )
+    k = KPI[kpi]
+    pct = f"{100 * args.change:g}%"
+    print(
+        f"\n{_describe(scenario)} · {MODEL_NAMES[args.model]} · {args.reps} paired days\n"
+        f"{k.label}: {k.format(table.attrs['base'])} as assumed. Change when each assumption is:\n"
+    )
+    rows = [
+        [label, k.format_ci(lo, lo_ci), k.format_ci(hi, hi_ci)]
+        for label, lo, lo_ci, hi, hi_ci in zip(
+            table["label"],
+            table["low"].astype(float).tolist(),
+            table["low_ci"].astype(float).tolist(),
+            table["high"].astype(float).tolist(),
+            table["high_ci"].astype(float).tolist(),
+            strict=True,
+        )
+    ]
+    print(pd.DataFrame(rows, columns=["", f"down {pct}", f"up {pct}"]).set_index("").to_string())
+    if args.save:
+        args.save.mkdir(parents=True, exist_ok=True)
+        table.to_csv(args.save / "sensitivity.csv", index=False)
+        print(f"\nwrote {args.save / 'sensitivity.csv'}")
+    return 0
+
+
+def cmd_config(args: argparse.Namespace) -> int:
+    text = cfg.dumps(_scenario(args))
+    if args.path:
+        args.path.parent.mkdir(parents=True, exist_ok=True)
+        args.path.write_text(text, encoding="utf-8")
+        print(f"wrote {args.path}")
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
+def cmd_fit(args: argparse.Namespace) -> int:
+    from vssim.fit import fit
+
+    try:
+        frame = pd.read_csv(args.data)
+    except (OSError, pd.errors.ParserError, UnicodeDecodeError) as exc:
+        raise ValueError(f"cannot read {args.data}: {exc}") from exc
+    base = cfg.load(args.config) if args.config else None
+    result = fit(frame, args.arrived, args.started, args.finished, base)
+    print(result.summary(), file=sys.stderr if not args.out else sys.stdout)
+    text = cfg.dumps(result.scenario)
+    if args.out:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(text, encoding="utf-8")
+        print(f"wrote {args.out}")
+    else:
+        sys.stdout.write(text)
     return 0
 
 
@@ -380,14 +500,18 @@ COMMANDS = {
     "day": cmd_day,
     "compare": cmd_compare,
     "sweep": cmd_sweep,
+    "sens": cmd_sens,
+    "sensitivity": cmd_sens,
+    "config": cmd_config,
+    "fit": cmd_fit,
     "plate": cmd_plate,
 }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
-        if hasattr(stream, "reconfigure"):  # legacy Windows consoles: never crash on "±"
-            stream.reconfigure(errors="replace")
+        if hasattr(stream, "reconfigure"):  # Windows pipes default to a legacy code page
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         level=logging.INFO if args.verbose else logging.WARNING,
@@ -395,7 +519,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     try:
         return COMMANDS[args.command](args)
-    except ValueError as exc:
+    except ValueError as exc:  # includes ConfigError
         print(f"vssim: {exc}", file=sys.stderr)
         return 2
 

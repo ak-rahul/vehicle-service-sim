@@ -11,20 +11,35 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - Mood decays by the stated formula, once per wait (it previously compounded).
 - Escalation of furious Aggressive customers is decided at each queue, from their current mood.
 - Common random numbers: each vehicle has its own random stream, so both models, and every set-up in a sweep, see the same customers.
-- New outcomes and KPIs: *still inside at close*, *repaired*, *turned away at triage*, resource utilisation, overtime, total wait per completed visit.
 - Zero express bays is allowed: small jobs then use general bays.
-- New scenario settings: demand multiplier, hours open, and overtime (finish the work inside after closing, and pay for it).
+- Scenario settings: demand multiplier, hours open, and overtime (finish the work inside after closing, and pay for it).
+
+### Your own centre
+
+- **Centre files.** Every assumption (arrivals, service times, customers, wages, prices) lives in one `Params` object and can be set from a small TOML file: `vssim config` writes one, `-c FILE` runs it on any command, and the dashboard uploads and downloads them. Unknown keys are errors.
+- **Shifts and breaks.** A shift sets how many of a resource are on duty for part of the day. Staff going off duty finish the job in hand. Wages follow hours on duty.
+- **Mechanics apart from bays.** An optional shared pool of mechanics: a vehicle takes a bay, then waits in it for a mechanic. Bays can carry a running cost.
+- **`vssim fit`** estimates opening hours, the hourly arrival profile and the general repair time from a centre's own visit records.
+- **`examples/us-shop.toml`**: wages and labour rates from published US figures (BLS, 2024; PartsTech, 2025; Tekmetric, 2026).
+
+### Numbers
+
+- Outcomes: *still inside at close*, *repaired*, *turned away at triage*, utilisation (busy time over on-duty time), overtime.
+- **Queueing per vehicle that came in**: every minute queued by everyone who did not drive past, including waits cut short by giving up or by closing. Unlike stage waits, it cannot be flattered by losing impatient customers; the sweep's `wait` objective uses it.
+- **Goodwill**: an expected number of customers lost for good (from balks, reneges and long waits) times a lifetime value, and *profit after lost goodwill*, a sweep objective (`value`).
 
 ### Experiments
 
 - `compare`: both models over N paired days, with 95% intervals and a paired difference.
-- `sweep`: every combination of counts over the same days, ranked by profit, wait or completion, with each set-up's paired gap to the best and a *contender* flag.
+- `sweep`: every combination of counts over the same days, ranked by profit, value, wait or completion, with each set-up's paired gap to the best and a *contender* flag.
+- **Racing sweep** (`-f`): set-ups clearly worse than the leader drop out early. On the default grid it reaches the same best set-up and contenders with about 40% of the simulated days.
+- **`sens`** and the dashboard's *What matters* tab: one-at-a-time sensitivity analysis with paired intervals, drawn as a tornado diagram.
 - Parallel across cores, falling back to one process where a pool cannot start.
 
 ### Interfaces
 
-- `vssim` command: `app`, `day`, `compare`, `sweep`, `plate`, with short flags.
-- A rebuilt dashboard: headline numbers with intervals, five tabs, a sweep that can apply its result, CSV downloads.
+- `vssim` command: `app`, `day`, `compare`, `sweep`, `sens`, `config`, `fit`, `plate`, with short flags.
+- A rebuilt dashboard: headline numbers with intervals, six tabs, a sweep that can apply its result, CSV downloads.
 - Printed plates of a day, for reports and the README.
 
 ### The project
@@ -32,4 +47,5 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - `uv`, `pyproject.toml` and a lock file replace `pip` and `requirements.txt`; the package is `vssim`.
 - Tests, `ruff`, `mypy --strict`, CI on Linux and Windows, Dependabot.
 - Mesa, openpyxl and seaborn removed: they were unused.
-- New documentation: the guide, how it works, the audit.
+- `app.py` also runs where the project itself is not installed; the guide explains deploying to Streamlit Community Cloud.
+- Documentation: the guide, how it works (including the research into open data for calibration), the audit.

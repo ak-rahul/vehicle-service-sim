@@ -7,8 +7,10 @@ import it on start-up and must not redraw the dashboard when they do.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any, TypeVar
 
 import pandas as pd
@@ -16,9 +18,10 @@ import streamlit as st
 from streamlit import runtime
 
 from vssim import charts
+from vssim import config as cfg
 from vssim import params as p
 from vssim.engine import MODEL_NAMES, MODELS, Run, Scenario, simulate
-from vssim.experiment import OBJECTIVES, compare, grid, sweep
+from vssim.experiment import OBJECTIVES, compare, facility_of, grid, sensitivity, sweep
 from vssim.kpis import KPI, KPIS
 
 THEME = {
@@ -36,13 +39,15 @@ CSS = """
   h1, h1 span { font-family: Georgia, "Times New Roman", serif !important; font-style: italic; font-weight: 400 !important; }
   .lede { color: #9aa0ab; font-style: italic; margin-top: -0.6rem; }
   [data-testid="stMetricValue"] { font-variant-numeric: tabular-nums; }
+  section[data-testid="stSidebar"] { min-width: 410px; }
 </style>
 """
 
-FACILITY_KEYS = ("advisors", "inspection_bays", "general_bays", "express_bays")
+FACILITY_KEYS = ("advisors", "inspection_bays", "general_bays", "express_bays", "mechanics")
 F = TypeVar("F", bound=Callable[..., Any])
 
-HEADLINE = ("completion_rate", "renege_rate", "wait_total", "net_profit")
+HEADLINE = ("completion_rate", "renege_rate", "wait_entered", "net_profit")
+SHIFT_COLUMNS = ("resource", "from", "to", "count")
 
 
 def _cache(max_entries: int) -> Callable[[F], F]:
@@ -66,12 +71,67 @@ def _across_days(scenario: Scenario, seed: int, reps: int) -> pd.DataFrame:
     return compare(scenario, seed, reps)
 
 
+def _shift_table(shifts: tuple[p.Shift, ...]) -> pd.DataFrame:
+    return pd.DataFrame(
+        [(x.resource, x.start, x.end, x.count) for x in shifts], columns=list(SHIFT_COLUMNS)
+    ).astype({"resource": "string", "from": float, "to": float, "count": "Int64"})
+
+
+def _load_centre(scenario: Scenario) -> None:
+    """Put a centre file's values into the sidebar's widgets."""
+    f = scenario.facility
+    for key in FACILITY_KEYS:
+        st.session_state[key] = getattr(f, key) or 0
+    st.session_state["hours"] = max(2, min(24, round(scenario.horizon / 60)))
+    st.session_state["demand"] = min(3.0, max(0.25, scenario.demand))
+    st.session_state["overtime"] = scenario.overtime
+    st.session_state["shift_rows"] = _shift_table(scenario.shifts)
+    st.session_state.pop("shifts", None)  # the editor's own edits belong to the old table
+    st.session_state["params"] = scenario.params
+
+
+def _centre_file() -> None:
+    upload = st.file_uploader(
+        "Centre file",
+        type=["toml"],
+        help="A file from `vssim config` or `vssim fit`. Its numbers replace the built-in ones.",
+    )
+    if upload is None:
+        return
+    digest = hashlib.sha256(upload.getvalue()).hexdigest()
+    if st.session_state.get("centre_digest") == digest:
+        return
+    try:
+        scenario = cfg.loads(upload.getvalue().decode("utf-8"))
+    except (cfg.ConfigError, UnicodeDecodeError) as exc:
+        st.error(f"{upload.name}: {exc}")
+        return
+    st.session_state["centre_digest"] = digest
+    _load_centre(scenario)
+    st.toast(f"Loaded {upload.name}")
+
+
+def _shifts(rows: pd.DataFrame) -> tuple[p.Shift, ...]:
+    shifts = []
+    for i, row in enumerate(rows.dropna(how="all").itertuples(index=False), start=1):
+        try:
+            shifts.append(p.Shift(str(row[0]), float(row[1]), float(row[2]), int(row[3])))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"shift {i}: {exc}") from exc
+    return tuple(shifts)
+
+
 def _sidebar() -> tuple[Scenario, int, int]:
     default = p.Facility()
     for key in FACILITY_KEYS:
-        st.session_state.setdefault(key, getattr(default, key))
+        st.session_state.setdefault(key, getattr(default, key) or 0)
+    st.session_state.setdefault("shift_rows", _shift_table(()))
+    st.session_state.setdefault("params", p.DEFAULT)
+    st.session_state.setdefault("hours", int(p.HORIZON // 60))
+    st.session_state.setdefault("demand", 1.0)
 
     with st.sidebar:
+        _centre_file()
         st.markdown("### The centre")
         c1, c2 = st.columns(2)
         c1.number_input("Advisors", 1, 12, key="advisors", help="Desks booking vehicles in.")
@@ -86,13 +146,19 @@ def _sidebar() -> tuple[Scenario, int, int]:
             key="express_bays",
             help="Bays for small jobs. With none, small jobs queue for a general bay.",
         )
+        c1.number_input(
+            "Mechanics",
+            0,
+            40,
+            key="mechanics",
+            help="A pool shared by every bay. 0: one mechanic per bay, bay and mechanic act as one.",
+        )
 
         st.markdown("### The day")
         hours = st.slider(
             "Hours open",
             2,
             24,
-            int(p.HORIZON // 60),
             key="hours",
             help="The doors close after this.",
         )
@@ -100,16 +166,42 @@ def _sidebar() -> tuple[Scenario, int, int]:
             "Demand",
             0.25,
             3.0,
-            1.0,
-            0.05,
+            step=0.05,
             key="demand",
             format="×%.2f",
             help="Scales the arrival rate at every hour. ×1.2 is a day 20% busier than usual.",
         )
         overtime = st.toggle(
             "Finish the work inside after closing",
+            key="overtime",
             help="Staff stay, and are paid, until the last vehicle leaves.",
         )
+        with st.expander("Shifts and breaks"):
+            st.caption(
+                "For part of the day, a different number on duty. Hours count from opening. "
+                "Staff going off duty finish the job in hand."
+            )
+            rows = st.data_editor(
+                st.session_state["shift_rows"],
+                key="shifts",
+                num_rows="dynamic",
+                hide_index=True,
+                width="stretch",
+                column_config={
+                    "resource": st.column_config.SelectboxColumn(
+                        "Who", options=list(p.RESOURCES), required=True, width=110
+                    ),
+                    "from": st.column_config.NumberColumn(
+                        "From", min_value=0.0, step=0.5, width=60, help="hour"
+                    ),
+                    "to": st.column_config.NumberColumn(
+                        "To", min_value=0.0, step=0.5, width=60, help="hour"
+                    ),
+                    "count": st.column_config.NumberColumn(
+                        "On", min_value=0, step=1, width=56, help="how many on duty"
+                    ),
+                },
+            )
         seed = int(
             st.number_input(
                 "Seed", 0, 2**31 - 1, p.SEED, help="Same seed, same day. Both models share it."
@@ -126,8 +218,22 @@ def _sidebar() -> tuple[Scenario, int, int]:
             )
         )
 
-    facility = p.Facility(**{k: int(st.session_state[k]) for k in FACILITY_KEYS})
-    return Scenario(facility, hours * 60.0, demand, overtime), seed, reps
+    facility = facility_of({k: int(st.session_state[k]) for k in FACILITY_KEYS})
+    scenario = Scenario(facility, hours * 60.0, demand, overtime, params=st.session_state["params"])
+    try:
+        scenario = replace(scenario, shifts=_shifts(rows))
+    except ValueError as exc:
+        st.sidebar.error(f"Shifts ignored: {exc}")
+    with st.sidebar:
+        st.download_button(
+            "Download this centre",
+            cfg.dumps(scenario),
+            "centre.toml",
+            "application/toml",
+            width="stretch",
+            help="Every number behind this run, as a file for `vssim -c` or for upload here.",
+        )
+    return scenario, seed, reps
 
 
 def _tile(
@@ -172,28 +278,50 @@ def _search(scenario: Scenario, seed: int) -> None:
         "A *contender* cannot be told apart from the best with this many days."
     )
     with st.form("sweep_form"):
-        c = st.columns(4)
+        c = st.columns(5)
         adv = c[0].slider("Advisors", 1, 6, (1, 3), key="sweep_advisors")
         insp = c[1].slider("Inspection bays", 1, 6, (1, 3), key="sweep_inspection")
         gen = c[2].slider("General bays", 1, 16, (4, 8), key="sweep_general")
         exp = c[3].slider("Express bays", 0, 6, (0, 2), key="sweep_express")
-        c = st.columns(4)
-        objective = c[0].selectbox(
+        mech = c[4].slider(
+            "Mechanics",
+            0,
+            30,
+            (0, 0),
+            key="sweep_mechanics",
+            help="Pool sizes to try. 0 to 0: one mechanic per bay.",
+        )
+        row = st.columns(4)
+        objective = row[0].selectbox(
             "Best means", list(OBJECTIVES), format_func=lambda o: OBJECTIVES[o].label
         )
-        model = c[1].selectbox("Model", MODELS, index=1, format_func=MODEL_NAMES.__getitem__)
-        reps = c[2].slider("Days per facility", 2, 30, 5, key="sweep_reps")
-        c[3].caption("Each facility is simulated on the same days, so the ranking is fair.")
+        model = row[1].selectbox("Model", MODELS, index=1, format_func=MODEL_NAMES.__getitem__)
+        reps = row[2].slider("Days per facility", 2, 30, 6, key="sweep_reps")
+        race = row[3].toggle(
+            "Race",
+            True,
+            key="sweep_race",
+            help="Give every set-up a few days, drop those clearly worse than the leader, "
+            "and spend the rest on the close calls. Much faster on a big grid.",
+        )
         go = st.form_submit_button("Search", type="primary", width="stretch")
 
     if go:
-        candidates = grid(*(range(lo, hi + 1) for lo, hi in (adv, insp, gen, exp)))
-        bar = st.progress(0.0, f"Searching {len(candidates)} facilities…")
+        pools = None if mech == (0, 0) else range(max(1, mech[0]), max(1, mech[1]) + 1)
+        try:
+            a, i, g, e = (range(lo, hi + 1) for lo, hi in (adv, insp, gen, exp))
+            candidates = grid(a, i, g, e, pools)
+            bar = st.progress(0.0, f"Searching {len(candidates)} facilities…")
 
-        def tick(done: int, total: int) -> None:
-            bar.progress(done / total, f"{done} of {total} facilities")
+            def tick(done: int, total: int) -> None:
+                bar.progress(done / total, f"{done} of {total} facility-days")
 
-        results = sweep(candidates, model, scenario, seed, reps, objective, progress=tick)
+            results = sweep(
+                candidates, model, scenario, seed, reps, objective, progress=tick, screen=race
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+            return
         st.session_state["sweep_result"] = (objective, results)
         bar.empty()
 
@@ -202,7 +330,7 @@ def _search(scenario: Scenario, seed: int) -> None:
     objective, results = st.session_state["sweep_result"]
     goal = OBJECTIVES[objective]
     best = results.iloc[0]
-    best_facility = p.Facility(*(int(best[k]) for k in FACILITY_KEYS))
+    best_facility = facility_of(best)
 
     left, right = st.columns([2, 3])
     with left:
@@ -219,6 +347,9 @@ def _search(scenario: Scenario, seed: int) -> None:
             st.info(
                 f"{tied} facilities are statistical contenders. More days per facility would narrow the field."
             )
+        used = int(results["days"].sum())
+        possible = len(results) * int(results["days"].max())
+        st.caption(f"Simulated {used:,} of {possible:,} facility-days.")
 
         def use_best() -> None:
             for key in FACILITY_KEYS:
@@ -231,12 +362,52 @@ def _search(scenario: Scenario, seed: int) -> None:
         "staff",
         goal.kpi,
         "net_profit",
-        "wait_total",
+        "wait_entered",
         "completion_rate",
         "renege_rate",
+        "days",
         "contender",
     ]
     st.dataframe(results[list(dict.fromkeys(shown))], hide_index=True, width="stretch")
+
+
+def _what_matters(scenario: Scenario, seed: int) -> None:
+    st.markdown(
+        "Every number in the model is an assumption. Turn each one down and up, replay the "
+        "same days, and see which ones the answer hangs on. Those are the ones worth measuring."
+    )
+    with st.form("sens_form"):
+        c = st.columns(4)
+        objective = c[0].selectbox(
+            "Watch", list(OBJECTIVES), format_func=lambda o: OBJECTIVES[o].label, key="sens_kpi"
+        )
+        change = c[1].slider("Turn each by", 0.05, 0.5, 0.2, 0.05, format="±%.2f", key="sens_x")
+        model = c[2].selectbox(
+            "Model", MODELS, index=1, format_func=MODEL_NAMES.__getitem__, key="sens_model"
+        )
+        reps = c[3].slider("Days per variant", 2, 30, 8, key="sens_reps")
+        go = st.form_submit_button("Run", type="primary", width="stretch")
+    if go:
+        bar = st.progress(0.0, "Turning the knobs…")
+
+        def tick(done: int, total: int) -> None:
+            bar.progress(done / total, f"{done} of {total} variants")
+
+        kpi = OBJECTIVES[objective].kpi
+        st.session_state["sens_result"] = sensitivity(
+            scenario, model, kpi, change, seed, reps, progress=tick
+        )
+        bar.empty()
+    if "sens_result" not in st.session_state:
+        return
+    table: pd.DataFrame = st.session_state["sens_result"]
+    k = KPI[table.attrs["kpi"]]
+    st.markdown(f"{k.label} as assumed: **{k.format(table.attrs['base'])}**")
+    st.plotly_chart(charts.tornado(table), width="stretch")
+    st.caption(
+        "Bars are paired differences from the base case, with 95% intervals. "
+        "One assumption moves at a time; effects that interact are not captured."
+    )
 
 
 def _downloads(runs: list[Run], table: pd.DataFrame, seed: int, reps: int) -> None:
@@ -289,11 +460,19 @@ def main() -> None:
         _tile(column, key, rec[key], reps)
     st.caption(
         f"{scenario.facility.label()} · {scenario.horizon / 60:g} hours · demand ×{scenario.demand:g} · "
-        f"mean of {reps} days from seed {seed}. n.s.: the paired difference is not significant at 95%."
+        + (f"{len(scenario.shifts)} shift change(s) · " if scenario.shifts else "")
+        + f"mean of {reps} days from seed {seed}. n.s.: the paired difference is not significant at 95%."
     )
 
-    one_day, people, many_days, search, data = st.tabs(
-        ["One day", "The customers", f"Across {reps} days", "Find a better set-up", "Data"]
+    one_day, people, many_days, search, matters, data = st.tabs(
+        [
+            "One day",
+            "The customers",
+            f"Across {reps} days",
+            "Find a better set-up",
+            "What matters",
+            "Data",
+        ]
     )
     with one_day:
         st.caption(f"Seed {seed}. Both models see exactly the same arrivals and jobs.")
@@ -306,10 +485,13 @@ def main() -> None:
         left, right = st.columns([3, 2])
         left.plotly_chart(charts.by_personality(runs), width="stretch")
         right.plotly_chart(charts.moods(runs[1]), width="stretch")
+        kinds = " or ".join(
+            f"**{q.name}** ({q.share:.0%})" for q in scenario.params.customers.personalities
+        )
         st.markdown(
-            "Each customer is **Conservative** (20%), **Steady** (50%) or **Aggressive** (30%), which sets "
-            "their patience and the longest queue they will join. In the hybrid model their mood also "
-            "decays while they queue, `E(t) = E₀·e^(−αt)`, and their patience shrinks with it. "
+            f"Each customer is {kinds}, which sets their patience and the longest queue they "
+            "will join. In the hybrid model their mood also decays while they queue, "
+            "`E(t) = E₀·e^(−αt)`, and their patience shrinks with it. "
             "Points below the dotted line left less happy than they came."
         )
     with many_days:
@@ -320,6 +502,8 @@ def main() -> None:
         st.dataframe(_comparison_table(rec), hide_index=True, width="stretch")
     with search:
         _search(scenario, seed)
+    with matters:
+        _what_matters(scenario, seed)
     with data:
         _downloads(runs, table, seed, reps)
 

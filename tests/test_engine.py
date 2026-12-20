@@ -10,6 +10,8 @@ from vssim import params as p
 from vssim.engine import MODELS, OUTCOMES, Scenario, simulate
 from vssim.kpis import kpis
 
+D = p.DEFAULT
+
 
 @pytest.fixture(scope="module", params=MODELS)
 def run(request: pytest.FixtureRequest):  # type: ignore[no-untyped-def]
@@ -79,7 +81,7 @@ def test_des_customers_give_up_exactly_when_patience_runs_out() -> None:
     v = simulate("des", seed=3).visits
     r = v[v["outcome"] == "reneged"]
     assert len(r) > 0
-    expected = np.maximum(r["patience"], p.PATIENCE_FLOOR)
+    expected = np.maximum(r["patience"], D.customers.patience_floor)
     np.testing.assert_allclose(r["gave_up_after"], expected, rtol=1e-9)
 
 
@@ -87,7 +89,9 @@ def test_hybrid_customers_are_never_more_patient_than_des_ones() -> None:
     v = simulate("hybrid", seed=3).visits
     r = v[v["outcome"] == "reneged"]
     assert len(r) > 0
-    assert (r["gave_up_after"] <= np.maximum(r["patience"], p.PATIENCE_FLOOR) + 1e-9).all()
+    assert (
+        r["gave_up_after"] <= np.maximum(r["patience"], D.customers.patience_floor) + 1e-9
+    ).all()
     assert (r["mood_end"] <= r["mood_start"]).all()
 
 
@@ -121,7 +125,7 @@ def test_overtime_on_an_empty_building_closes_on_time() -> None:
 def test_arrivals_follow_the_rate_profile() -> None:
     """Mean arrivals over many days ≈ ∫λ(t)dt, within sampling error."""
     horizon = 600
-    expected = sum(p.arrival_rate(t + 0.5) for t in range(horizon))
+    expected = sum(D.arrivals.rate(t + 0.5) for t in range(horizon))
     counts = [len(simulate("des", Scenario(horizon=horizon), seed=s).visits) for s in range(60)]
     assert np.mean(counts) == pytest.approx(expected, rel=0.05)
 

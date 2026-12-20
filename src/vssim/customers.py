@@ -10,8 +10,8 @@ What the customer *does* with that job is a policy:
 
 * :class:`PlainCustomer` (pure DES) has fixed patience at every stage.
 * :class:`MoodyCustomer` (hybrid DES + agents) carries a mood that waiting wears
-  down; a worse mood means less patience, quicker balking and, for the most
-  aggressive, a push to the front of the queue.
+  down; a worse mood means less patience, quicker balking and, for customers
+  who escalate, a push to the front of the queue.
 """
 
 from __future__ import annotations
@@ -58,15 +58,35 @@ class Job:
     check: float
     paperwork: float
 
+    price: float
+    """What the centre bills once the repair is done (nothing if it cannot be)."""
+
     @classmethod
-    def draw(cls, vid: int, seed: int) -> Job:
+    def draw(cls, vid: int, seed: int, params: p.Params = p.DEFAULT) -> Job:
         """Draw every random attribute of vehicle ``vid``, always in the same order."""
         rng = job_stream(seed, vid)
-        personality = p.PERSONALITIES[int(rng.choice(len(p.PERSONALITIES), p=p.PERSONALITY_SHARES))]
-        mood = float(np.clip(rng.normal(p.EMOTION_MEAN, p.EMOTION_STD), p.EMOTION_FLOOR, 1.0))
+        c, t, money = params.customers, params.times, params.money
+        personality = c.personalities[int(rng.choice(len(c.personalities), p=c.shares))]
+        mood = float(np.clip(rng.normal(c.mood_mean, c.mood_std), c.mood_floor, 1.0))
         patience = personality.patience.draw(rng)
-        express = bool(rng.random() < p.P_EXPRESS)
-        repairable = bool(rng.random() < p.P_REPAIRABLE)
+        express = bool(rng.random() < params.jobs.express_share)
+        repairable = bool(rng.random() < params.jobs.repairable_share)
+        advisor = t.advisor.draw(rng)
+        inspection = t.inspection.draw(rng)
+        drive = p.jitter(rng, t.drive_to_bay, t.noise)
+        clarify = p.jitter(rng, t.clarify_scope, t.noise)
+        order = p.jitter(rng, t.order_repair, t.noise)
+        parts = p.jitter(rng, t.fetch_parts, t.noise)
+        repair = (t.repair_express if express else t.repair_general).draw(rng)
+        check = p.jitter(rng, t.final_check, t.noise)
+        paperwork = p.jitter(rng, t.paperwork, t.noise)
+        bay = drive + clarify + (order + parts + repair + check if repairable else 0.0)
+        if not repairable:
+            price = 0.0
+        elif express:
+            price = money.price_express
+        else:
+            price = money.price_general_base + money.price_general_hourly * bay / 60.0
         return cls(
             vid=vid,
             personality=personality,
@@ -74,15 +94,16 @@ class Job:
             patience=patience,
             express=express,
             repairable=repairable,
-            advisor=p.ADVISOR.draw(rng),
-            inspection=p.INSPECTION.draw(rng),
-            drive=p.jitter(rng, p.DRIVE_TO_BAY),
-            clarify=p.jitter(rng, p.CLARIFY_SCOPE),
-            order=p.jitter(rng, p.ORDER_REPAIR),
-            parts=p.jitter(rng, p.FETCH_PARTS),
-            repair=(p.REPAIR_EXPRESS if express else p.REPAIR_GENERAL).draw(rng),
-            check=p.jitter(rng, p.FINAL_CHECK),
-            paperwork=p.jitter(rng, p.PAPERWORK),
+            advisor=advisor,
+            inspection=inspection,
+            drive=drive,
+            clarify=clarify,
+            order=order,
+            parts=parts,
+            repair=repair,
+            check=check,
+            paperwork=paperwork,
+            price=price,
         )
 
     @property
@@ -92,15 +113,6 @@ class Job:
         if not self.repairable:
             return triage
         return triage + self.order + self.parts + self.repair + self.check
-
-    @property
-    def price(self) -> float:
-        """What the centre bills once the repair is done (nothing if it cannot be)."""
-        if not self.repairable:
-            return 0.0
-        if self.express:
-            return p.PRICE_EXPRESS
-        return p.PRICE_GENERAL_BASE + p.PRICE_GENERAL_HOURLY * self.bay_time / 60.0
 
 
 class Customer(Protocol):
@@ -129,10 +141,11 @@ class Customer(Protocol):
 class PlainCustomer:
     """Pure DES: patience is a fixed timeout, the same at every stage."""
 
-    __slots__ = ("job",)
+    __slots__ = ("job", "rules")
 
-    def __init__(self, job: Job) -> None:
+    def __init__(self, job: Job, rules: p.Customers = p.DEFAULT.customers) -> None:
         self.job = job
+        self.rules = rules
 
     @property
     def mood(self) -> float | None:
@@ -145,7 +158,7 @@ class PlainCustomer:
         return 1
 
     def gives_up_after(self) -> float:
-        return max(p.PATIENCE_FLOOR, self.job.patience)
+        return max(self.rules.patience_floor, self.job.patience)
 
     def waited(self, minutes: float) -> None:
         pass
@@ -169,10 +182,11 @@ class MoodyCustomer:
     so the departure is scheduled exactly, with no polling.
     """
 
-    __slots__ = ("_mood", "job")
+    __slots__ = ("_mood", "job", "rules")
 
-    def __init__(self, job: Job) -> None:
+    def __init__(self, job: Job, rules: p.Customers = p.DEFAULT.customers) -> None:
         self.job = job
+        self.rules = rules
         self._mood = job.mood
 
     @property
@@ -181,17 +195,18 @@ class MoodyCustomer:
 
     def balks(self, visible_queue: int) -> bool:
         threshold = self.job.personality.balk_at
-        if self._mood < p.UPSET_BELOW:
-            threshold = max(1, int(threshold * p.UPSET_BALK_FACTOR))
+        if self._mood < self.rules.upset_below:
+            threshold = max(1, int(threshold * self.rules.upset_balk_factor))
         return visible_queue >= threshold
 
     def priority(self) -> int:
-        escalates = self.job.personality.name == "Aggressive" and self._mood < p.ESCALATE_BELOW
+        escalates = self.job.personality.escalates and self._mood < self.rules.escalate_below
         return 0 if escalates else 1
 
     def gives_up_after(self) -> float:
         return max(
-            p.PATIENCE_FLOOR, renege_time(self.job.patience, self._mood, self.job.personality.decay)
+            self.rules.patience_floor,
+            renege_time(self.job.patience, self._mood, self.job.personality.decay),
         )
 
     def waited(self, minutes: float) -> None:

@@ -9,13 +9,19 @@ Conventions
   included). ``completed + balked + reneged + in_system == arrivals``.
 * Stage waits average over the vehicles **served** at that stage. A customer who
   gives up is not averaged in: their wait is cut short, not finished.
-* ``wait_total`` and the time-in-system figures cover **completed** visits only.
-* Utilisation is the share of resource-minutes in use, averaged over the day
-  (snapshots once a minute). NaN for a centre with no express bays.
-* Revenue is booked when a repair finishes. Wages are paid for the whole day,
-  including any overtime.
-  ``net_profit = revenue − wages``. ``lost_revenue`` prices the walk-outs and is
-  reported beside profit, never subtracted from it.
+* ``wait_total`` and the time-in-system figures cover **completed** visits only,
+  so a centre can flatter them by losing its impatient customers.
+  ``wait_entered`` cannot be flattered that way: it averages every minute queued
+  by every vehicle that came in, including waits cut short by giving up or by
+  closing time.
+* Utilisation is the share of on-duty resource-minutes in use (snapshots once a
+  minute). NaN for a resource the centre does not have.
+* Revenue is booked when a repair finishes. Wages are paid for every hour on
+  duty, including any overtime; bays cost ``bay_per_hour`` while open.
+  ``net_profit = revenue − wages − bay_costs``.
+* ``goodwill`` is the expected future margin lost to customers who walked out or
+  waited long (:class:`~vssim.params.Goodwill`). It is reported beside profit;
+  ``net_value = net_profit − goodwill`` charges it.
 * A mean over nobody is NaN, not zero, so "no data" is never mistaken for "no wait".
 """
 
@@ -25,6 +31,7 @@ import math
 from dataclasses import dataclass
 from typing import Literal
 
+import numpy as np
 import pandas as pd
 
 from vssim import params as p
@@ -76,18 +83,24 @@ KPIS: tuple[Kpi, ...] = (
     Kpi("wait_advisor", "Wait for an advisor", "min", "lower"),
     Kpi("wait_inspection", "Wait for inspection", "min", "lower"),
     Kpi("wait_bay", "Wait for a bay", "min", "lower"),
+    Kpi("wait_mechanic", "Wait in the bay for a mechanic", "min", "lower"),
     Kpi("wait_total", "Total wait per completed visit", "min", "lower"),
+    Kpi("wait_entered", "Queueing per vehicle that came in", "min", "lower"),
     Kpi("time_in_system", "Time in system", "min", "lower"),
     Kpi("time_in_system_p95", "Time in system, 95th percentile", "min", "lower"),
     Kpi("util_advisor", "Advisors busy", "%", "neither"),
     Kpi("util_inspection", "Inspection bays busy", "%", "neither"),
     Kpi("util_general", "General bays busy", "%", "neither"),
     Kpi("util_express", "Express bays busy", "%", "neither"),
+    Kpi("util_mechanic", "Mechanics busy", "%", "neither"),
     Kpi("overtime", "Overtime", "min", "lower"),
     Kpi("revenue", "Revenue", "$", "higher"),
     Kpi("wages", "Wages", "$", "lower"),
+    Kpi("bay_costs", "Bay running costs", "$", "lower"),
     Kpi("net_profit", "Net profit", "$", "higher"),
-    Kpi("lost_revenue", "Revenue lost to walk-outs", "$", "lower"),
+    Kpi("customers_lost", "Customers lost for good", "", "lower"),
+    Kpi("goodwill", "Future margin lost", "$", "lower"),
+    Kpi("net_value", "Profit after lost goodwill", "$", "higher"),
 )
 KPI: dict[str, Kpi] = {k.key: k for k in KPIS}
 
@@ -109,22 +122,30 @@ def kpis(run: Run) -> dict[str, float]:
         return 100.0 * n / arrivals if arrivals else math.nan
 
     waits = done[["wait_advisor", "wait_inspection", "wait_bay"]].astype(float)
+    waits = waits.add(done["wait_mechanic"].astype(float).fillna(0.0), axis=0)
     time_in_system = (done["left"] - done["arrived"]).astype(float)
     revenue = float(v["revenue"].sum())
-    wages = p.wage_bill(run.facility, run.closed_at)
-    capacity = {
-        "Advisor": run.facility.advisors,
-        "Inspection": run.facility.inspection_bays,
-        "General": run.facility.general_bays,
-        "Express": run.facility.express_bays,
-    }
+    scenario, params = run.scenario, run.params
+    wages = sum(
+        scenario.staffed_minutes(r, run.closed_at) / 60.0 * params.money.wage(r, run.facility)
+        for r in p.RESOURCES
+    )
+    bays = scenario.capacity("general_bays") + scenario.capacity("express_bays")
+    bay_costs = params.money.bay_per_hour * bays * run.closed_at / 60.0
 
     def utilisation(stage: str) -> float:
-        if not capacity[stage] or run.trace.empty:
+        if run.trace.empty or f"on_{stage}" not in run.trace:
             return math.nan
-        return 100.0 * float(run.trace[f"busy_{stage}"].mean()) / capacity[stage]
+        on = float(run.trace[f"on_{stage}"].sum())
+        return 100.0 * float(run.trace[f"busy_{stage}"].sum()) / on if on else math.nan
 
-    walkouts = counts["balked"] + counts["reneged"]
+    g = params.goodwill
+    lost = (
+        counts["balked"] * g.lost_if_balked
+        + counts["reneged"] * g.lost_if_reneged
+        + float(np.minimum(1.0, done["queued"].astype(float) / 60.0 * g.lost_per_hour_waited).sum())
+    )
+    entered = v[outcome != "balked"]
 
     return {
         "arrivals": float(arrivals),
@@ -137,16 +158,22 @@ def kpis(run: Run) -> dict[str, float]:
         "wait_advisor": _mean(v["wait_advisor"].astype(float)),
         "wait_inspection": _mean(v["wait_inspection"].astype(float)),
         "wait_bay": _mean(v["wait_bay"].astype(float)),
+        "wait_mechanic": _mean(v["wait_mechanic"].astype(float)),
         "wait_total": _mean(waits.sum(axis=1, min_count=3)),
+        "wait_entered": _mean(entered["queued"].astype(float)),
         "time_in_system": _mean(time_in_system),
         "time_in_system_p95": float(time_in_system.quantile(0.95)) if len(done) else math.nan,
         "util_advisor": utilisation("Advisor"),
         "util_inspection": utilisation("Inspection"),
         "util_general": utilisation("General"),
         "util_express": utilisation("Express"),
+        "util_mechanic": utilisation("Mechanic"),
         "overtime": run.overtime,
         "revenue": revenue,
         "wages": wages,
-        "net_profit": revenue - wages,
-        "lost_revenue": walkouts * p.LOST_PER_WALKOUT,
+        "bay_costs": bay_costs,
+        "net_profit": revenue - wages - bay_costs,
+        "customers_lost": lost,
+        "goodwill": lost * g.lifetime_value,
+        "net_value": revenue - wages - bay_costs - lost * g.lifetime_value,
     }

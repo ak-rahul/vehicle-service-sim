@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,8 @@ from vssim.engine import Scenario, simulate
 from vssim.experiment import compare, grid, interval, replicate, sweep
 from vssim.kpis import KPI, KPIS, kpis
 
+D = p.DEFAULT
+
 SMALL = Scenario(horizon=240)
 
 
@@ -27,8 +30,36 @@ class TestKpis:
     def test_rates_are_shares_of_arrivals(self) -> None:
         k = kpis(simulate("des", SMALL, seed=4))
         assert k["completion_rate"] == pytest.approx(100 * k["completed"] / k["arrivals"])
-        assert k["net_profit"] == pytest.approx(k["revenue"] - k["wages"])
-        assert k["lost_revenue"] == (k["balked"] + k["reneged"]) * p.LOST_PER_WALKOUT
+        assert k["net_profit"] == pytest.approx(k["revenue"] - k["wages"] - k["bay_costs"])
+        assert k["net_value"] == pytest.approx(k["net_profit"] - k["goodwill"])
+
+    def test_goodwill_prices_walkouts_and_long_waits(self) -> None:
+        run = simulate("des", SMALL, seed=4)
+        k, g = kpis(run), D.goodwill
+        done = run.visits[run.visits["outcome"] == "completed"]
+        waited = np.minimum(1, done["queued"] / 60 * g.lost_per_hour_waited).sum()
+        expected = k["balked"] * g.lost_if_balked + k["reneged"] * g.lost_if_reneged + waited
+        assert k["customers_lost"] == pytest.approx(expected)
+        assert k["goodwill"] == pytest.approx(expected * g.lifetime_value)
+
+    def test_wait_entered_counts_everyone_who_came_in(self) -> None:
+        run = simulate("hybrid", seed=3)
+        v = run.visits
+        entered = v[v["outcome"] != "balked"]
+        assert kpis(run)["wait_entered"] == pytest.approx(entered["queued"].mean())
+        gave_up = v[v["outcome"] == "reneged"]
+        served = gave_up[["wait_advisor", "wait_inspection"]].fillna(0).sum(axis=1)
+        np.testing.assert_allclose(gave_up["queued"], served + gave_up["gave_up_after"])
+
+    def test_wages_and_bay_costs_follow_the_clock(self) -> None:
+        params = replace(D, money=replace(D.money, bay_per_hour=10.0))
+        run = simulate("des", Scenario(p.Facility(1, 1, 2, 1), horizon=120, params=params))
+        k = kpis(run)
+        m = D.money
+        assert k["wages"] == pytest.approx(
+            2 * (m.wage_advisor + m.wage_inspector + 3 * m.wage_mechanic)
+        )
+        assert k["bay_costs"] == pytest.approx(2 * 10.0 * 3)
 
     def test_total_wait_is_per_visit(self) -> None:
         run = simulate("des", seed=8)
@@ -210,7 +241,7 @@ def test_dashboard_renders() -> None:
     app = AppTest.from_file(str(Path(__file__).parents[1] / "app.py"), default_timeout=180)
     app.run()
     assert not app.exception, app.exception
-    assert len(app.tabs) == 5 and len(app.metric) == 4
+    assert len(app.tabs) == 6 and len(app.metric) == 4
 
     app.slider(key="hours").set_value(4)
     app.slider(key="reps").set_value(3)
@@ -234,3 +265,13 @@ def test_dashboard_renders() -> None:
     app.button[1].click().run()  # "Use this set-up"
     assert not app.exception, app.exception
     assert app.session_state["advisors"] == int(results.iloc[0]["advisors"])
+
+    app.number_input(key="mechanics").set_value(4)
+    app.run()
+    assert not app.exception, app.exception
+    assert "4 mechanics" in " ".join(c.value for c in app.caption)
+
+    app.slider(key="sens_reps").set_value(2)
+    next(b for b in app.button if b.label == "Run").click().run()
+    assert not app.exception, app.exception
+    assert app.session_state["sens_result"].attrs["kpi"] == "net_profit"

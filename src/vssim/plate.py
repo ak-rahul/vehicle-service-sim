@@ -25,7 +25,6 @@ import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 
-from vssim import params as p
 from vssim.engine import Run
 
 PAPER = "#f6f1e7"
@@ -113,13 +112,15 @@ def draw(runs: Sequence[Run], path: str | Path, caption: str | None = None) -> P
 
 def _panel(ax: Axes, run: Run, end: float, n: int) -> None:
     ax.set_facecolor(PAPER)
-    peak = max(m for _, _, m in p.RUSH)
-    for start, stop, multiple in p.RUSH:  # the rush hours, darker where busier
-        if start < run.horizon:
+    rush = [w for w in run.params.arrivals.rush if w[2] > 1]
+    peak = max((m for _, _, m in rush), default=1.0)
+    hours = run.horizon / 60
+    for start, stop, multiple in rush:  # the rush hours, darker where busier
+        if start < hours:
             alpha = (multiple - 1) / (peak - 1) if peak > 1 else 1.0
             ax.axvspan(
-                start / 60,
-                min(stop, run.horizon) / 60,
+                start,
+                min(stop, hours),
                 color=RUSH,
                 alpha=0.35 + 0.65 * alpha,
                 lw=0,

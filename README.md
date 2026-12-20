@@ -28,8 +28,10 @@ once waiting is allowed to sour their mood, ten of them join instead, and give u
 |        [_the same day, twice_](docs/how-it-works.md#two-models-one-day) | a queueing network and a crowd of moody customers, on identical days |
 |           [_moods that sour_](docs/how-it-works.md#customers-and-their-moods) | patience that shrinks as they wait, solved exactly, never polled      |
 |             [_many days, honestly_](docs/how-it-works.md#many-days-not-one) | replications, 95% intervals, differences paired day by day           |
-|                       [_a better set-up_](docs/guide.md#find-a-better-set-up) | every combination of staff and bays, ranked, contenders flagged       |
-|                                     [_the dashboard_](docs/guide.md#the-dashboard) | five tabs, every chart interactive, every number downloadable         |
+|                       [_your own centre_](docs/guide.md#your-own-centre) | one small file: shifts, breaks, mechanics, prices; or fitted to your job cards |
+|                       [_a better set-up_](docs/guide.md#find-a-better-set-up) | every combination of staff and bays, raced, contenders flagged       |
+|                                     [_what matters_](docs/guide.md#what-matters) | each assumption turned up and down, to see which ones the answer hangs on |
+|                                     [_the dashboard_](docs/guide.md#the-dashboard) | six tabs, every chart interactive, every number downloadable         |
 |                                       [_a printed plate_](docs/guide.md#plates) | one day as a picture, like the one above                              |
 
 <sub>[_the guide_](docs/guide.md): every command and what the numbers mean &nbsp;·&nbsp; [_how it works_](docs/how-it-works.md): the model, the maths, the code &nbsp;·&nbsp; [_the audit_](docs/audit.md): what was wrong, and what changed</sub>
@@ -48,7 +50,8 @@ _set in motion_
 uv sync
 uv run vssim app        # the dashboard
 uv run vssim compare    # DES against hybrid over 20 paired days
-uv run vssim sweep      # rank 135 set-ups
+uv run vssim sweep -f   # race 135 set-ups
+uv run vssim sens       # which assumption moves profit most
 ```
 
 <div align="center"><sub>Python 3.11+ &nbsp;·&nbsp; <a href="https://docs.astral.sh/uv/">uv</a> &nbsp;·&nbsp; <a href="docs/guide.md#commands">every command</a> &nbsp;·&nbsp; <a href="docs/how-it-works.md#developing">developing</a></sub></div>

@@ -1,0 +1,315 @@
+"""Shifts, the mechanic pool, centre files, fitting to data, racing and sensitivity."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from vssim import config as cfg
+from vssim import params as p
+from vssim.cli import main
+from vssim.engine import Scenario, simulate
+from vssim.experiment import KNOB, KNOBS, facility_of, grid, sensitivity, sweep
+from vssim.fit import fit
+from vssim.kpis import kpis
+
+D = p.DEFAULT
+SMALL = Scenario(horizon=240)
+
+
+class TestShifts:
+    def test_rota_lists_every_change(self) -> None:
+        s = Scenario(shifts=(p.Shift("advisors", 0, 2, 3), p.Shift("advisors", 2, 3, 1)))
+        assert s.rota("advisors") == [(0.0, 3), (120.0, 1), (180.0, 2)]
+        assert s.capacity("advisors") == 3
+        assert s.rota("general_bays") == [(0.0, 5)]
+
+    def test_overlapping_shifts_are_refused(self) -> None:
+        with pytest.raises(ValueError, match="overlap"):
+            Scenario(shifts=(p.Shift("advisors", 0, 2, 3), p.Shift("advisors", 1, 3, 1)))
+
+    def test_a_mechanics_shift_needs_a_pool(self) -> None:
+        with pytest.raises(ValueError, match="separate pool"):
+            Scenario(shifts=(p.Shift("mechanics", 0, 1, 1),))
+
+    def test_staff_on_duty_follow_the_rota(self) -> None:
+        s = Scenario(horizon=240, shifts=(p.Shift("advisors", 1, 2, 4),))
+        trace = simulate("des", s, seed=1).trace.set_index("time")
+        assert (trace.loc[:59, "on_Advisor"] == 2).all()
+        assert (trace.loc[60:119, "on_Advisor"] == 4).all()
+        assert (trace.loc[:, "busy_Advisor"] <= trace.loc[:, "on_Advisor"]).all()
+
+    def test_staff_finish_the_job_in_hand_before_a_break(self) -> None:
+        # Every general bay is busy with a two-hour repair when the break starts,
+        # so nobody can actually leave until a repair finishes.
+        s = Scenario(horizon=300, shifts=(p.Shift("general_bays", 2, 2.5, 1),))
+        trace = simulate("des", s, seed=0).trace.set_index("time")
+        window = trace.loc[120:149]
+        assert (window["busy_General"] <= window["on_General"]).all()
+        assert window["on_General"].iloc[0] > 1  # still at work on the first minute
+
+    def test_a_closed_desk_serves_nobody(self) -> None:
+        s = Scenario(horizon=180, shifts=(p.Shift("advisors", 0, 1, 0),))
+        run = simulate("des", s, seed=2)
+        served = run.visits.dropna(subset=["wait_advisor"])
+        starts = served["arrived"] + served["wait_advisor"]
+        assert (starts >= 60 - 1e-9).all()
+
+    def test_wages_are_paid_for_hours_on_duty(self) -> None:
+        extra = Scenario(horizon=120, shifts=(p.Shift("advisors", 0, 1, 3),))
+        k = kpis(simulate("des", extra, seed=0))
+        base = kpis(simulate("des", replace(extra, shifts=()), seed=0))
+        assert k["wages"] - base["wages"] == pytest.approx(D.money.wage_advisor)
+
+    def test_an_express_bay_off_duty_sends_small_jobs_to_general(self) -> None:
+        s = Scenario(horizon=240, shifts=(p.Shift("express_bays", 0, 4, 0),))
+        v = simulate("des", s, seed=5).visits
+        assert not (v["bay"] == "Express").any()
+        assert (v.loc[v["express"], "bay"].dropna() == "General").all()
+
+
+class TestMechanics:
+    def test_bays_wait_for_a_mechanic(self) -> None:
+        tight = Scenario(p.Facility(general_bays=6, mechanics=2), horizon=300)
+        run = simulate("des", tight, seed=3)
+        k = kpis(run)
+        assert k["wait_mechanic"] > 0
+        assert run.trace["busy_Mechanic"].max() <= 2
+        assert k["wages"] == pytest.approx(
+            5 * (2 * D.money.wage_advisor + 2 * D.money.wage_inspector + 2 * D.money.wage_mechanic)
+        )
+
+    def test_a_mechanic_per_bay_matches_the_merged_model(self) -> None:
+        # With as many mechanics as bays, no bay ever waits for one.
+        f = p.Facility()
+        pooled = simulate("des", Scenario(replace(f, mechanics=f.bays), horizon=300), seed=4)
+        merged = simulate("des", Scenario(f, horizon=300), seed=4)
+        assert pooled.visits["wait_mechanic"].fillna(0).max() == 0
+        cols = ["outcome", "wait_advisor", "wait_inspection", "wait_bay"]
+        pd.testing.assert_frame_equal(pooled.visits[cols], merged.visits[cols])
+
+    def test_nobody_leaves_a_bay_once_in_it(self) -> None:
+        run = simulate("hybrid", Scenario(p.Facility(mechanics=1), horizon=300), seed=6)
+        assert not (run.visits.query("outcome == 'reneged'")["stage"] == "Mechanic").any()
+
+
+class TestCentreFile:
+    def test_round_trip(self) -> None:
+        s = Scenario(
+            p.Facility(3, 1, 6, 0, mechanics=5),
+            horizon=480,
+            demand=1.3,
+            overtime=True,
+            shifts=(p.Shift("mechanics", 4, 5, 3),),
+            params=replace(D, money=replace(D.money, price_general_hourly=132.0)),
+        )
+        assert cfg.loads(cfg.dumps(s)) == s
+        assert cfg.loads(cfg.dumps(Scenario())) == Scenario()
+
+    def test_a_partial_file_keeps_the_defaults(self) -> None:
+        s = cfg.loads("[centre]\ngeneral_bays = 7\n[money]\nwage_mechanic = 35\n")
+        assert s.facility == p.Facility(general_bays=7)
+        assert s.params.money.wage_mechanic == 35
+        assert s.params.times == D.times
+
+    def test_custom_personalities(self) -> None:
+        s = cfg.loads(
+            """
+            [[customers.personalities]]
+            name = "Everyone"
+            share = 1
+            patience = { mean = 40, std = 5 }
+            balk_at = 4
+            decay = 0.01
+            """
+        )
+        assert s.params.customers.names == ("Everyone",)
+        run = simulate("hybrid", replace(s, horizon=120), seed=1)
+        assert set(run.visits["personality"]) == {"Everyone"}
+
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("[centre]\nadvisor = 3", "unknown key"),
+            ("[centre]\nadvisors = 0", "at least 1"),
+            ("[times]\nadvisor = 5", "must be a table"),
+            ("[times.advisor]\nmean = 5", "both mean and std"),
+            ("[[shifts]]\nresource = 'advisors'\nfrom = 1", "missing"),
+            ("[arrivals]\nrush = [[0, 1]]", "rush window"),
+            ("[day]\nhours = -1", "positive"),
+            ("[wages]\nx = 1", "unknown key"),
+            ("not toml", "not valid TOML"),
+        ],
+    )
+    def test_mistakes_are_explained(self, text: str, message: str) -> None:
+        with pytest.raises(cfg.ConfigError, match=message):
+            cfg.loads(text)
+
+    def test_load_names_the_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "bad.toml"
+        path.write_text("[centre]\nbays = 1\n", encoding="utf-8")
+        with pytest.raises(cfg.ConfigError, match=r"bad\.toml"):
+            cfg.load(path)
+        with pytest.raises(cfg.ConfigError, match="cannot read"):
+            cfg.load(tmp_path / "missing.toml")
+
+    def test_the_example_centre_runs(self) -> None:
+        example = Path(__file__).parents[1] / "examples" / "us-shop.toml"
+        s = cfg.load(example)
+        assert kpis(simulate("des", replace(s, horizon=120), seed=0))["arrivals"] > 0
+
+
+def _records(days: int = 20, seed: int = 0) -> pd.DataFrame:
+    """Synthetic job cards: open 08:00–17:00, a morning peak, ~90-minute repairs."""
+    rng = np.random.default_rng(seed)
+    arrived: list[float] = []  # minutes since the first midnight
+    for day in range(days):
+        for hour in range(8, 17):
+            n = rng.poisson(8 if hour < 10 else 4)
+            arrived += list(1440 * day + 60 * hour + rng.uniform(0, 60, n))
+    a = np.array(arrived)
+    start = a + rng.uniform(5, 30, len(a))
+    end = start + rng.lognormal(np.log(90) - 0.02, 0.2, len(a))
+    origin = pd.Timestamp("2025-03-03")
+    return pd.DataFrame(
+        {
+            name: origin + pd.to_timedelta(np.round(x * 60), unit="s")
+            for name, x in (("arrived", a), ("started", start), ("finished", end))
+        }
+    )
+
+
+class TestFit:
+    def test_recovers_hours_profile_and_repair_time(self) -> None:
+        result = fit(_records(), started="started", finished="finished")
+        a = result.scenario.params.arrivals
+        assert result.opens == 8 and result.scenario.horizon == 9 * 60
+        assert a.per_hour == pytest.approx(4, rel=0.15)
+        assert a.rate(30) * 60 == pytest.approx(8, rel=0.15)  # the morning peak
+        assert result.scenario.params.times.repair_general.mean == pytest.approx(90, rel=0.05)
+        assert "visits over 20 days" in result.summary()
+
+    def test_arrivals_alone_keep_the_repair_time(self) -> None:
+        result = fit(_records())
+        assert result.repairs == 0
+        assert result.scenario.params.times == D.times
+
+    def test_bad_input(self) -> None:
+        with pytest.raises(ValueError, match="no column"):
+            fit(_records(), arrived="when")
+        with pytest.raises(ValueError, match="at least 20"):
+            fit(_records().head(5))
+        with pytest.raises(ValueError, match="both"):
+            fit(_records(), started="started")
+
+
+class TestRacing:
+    def test_racing_keeps_the_winner_and_saves_days(self) -> None:
+        facilities = grid([1, 2], [2], [3, 6], [1])
+        full = sweep(facilities, "des", SMALL, reps=6, workers=1)
+        raced = sweep(facilities, "des", SMALL, reps=6, workers=1, screen=True)
+        assert facility_of(raced.iloc[0]) == facility_of(full.iloc[0])
+        assert raced["days"].sum() < full["days"].sum()
+        assert not raced.loc[raced["days"] < 6, "contender"].any()
+
+    def test_a_mechanic_pool_is_swept(self) -> None:
+        facilities = grid([2], [2], [6], [1], mechanics=[3, 6])
+        out = sweep(facilities, "des", SMALL, reps=2, workers=1)
+        assert sorted(out["mechanics"]) == [3, 6]
+        assert facility_of(out.iloc[0]).mechanics in (3, 6)
+
+
+class TestSensitivity:
+    def test_paired_effects_point_the_right_way(self) -> None:
+        table = sensitivity(
+            SMALL, "des", "net_profit", 0.2, reps=3, knobs=["prices", "wages"], workers=1
+        )
+        rows = table.set_index("knob")
+        assert rows.loc["prices", "high"] > 0 > rows.loc["prices", "low"]
+        assert rows.loc["wages", "high"] < 0 < rows.loc["wages", "low"]
+        assert table.attrs["kpi"] == "net_profit" and table["swing"].is_monotonic_decreasing
+
+    def test_every_knob_changes_its_assumption(self) -> None:
+        for knob in KNOBS:
+            assert knob.turn(Scenario(), 1.2) != Scenario(), knob.key
+
+    def test_bad_requests(self) -> None:
+        with pytest.raises(ValueError, match="unknown assumptions"):
+            sensitivity(SMALL, knobs=["moon"], reps=2)
+        with pytest.raises(ValueError, match="change"):
+            sensitivity(SMALL, change=1.5, reps=2)
+        assert "lifetime_value" in KNOB
+
+
+class TestNewCommands:
+    def test_config_writes_a_file_that_runs(self, tmp_path: Path) -> None:
+        path = tmp_path / "c.toml"
+        assert main(["config", str(path), "-g", "6", "-M", "4"]) == 0
+        s = cfg.load(path)
+        assert s.facility == p.Facility(general_bays=6, mechanics=4)
+        assert main(["day", "-c", str(path), "-H", "2", "-m", "des"]) == 0
+
+    def test_options_override_the_file(self, tmp_path: Path) -> None:
+        path = tmp_path / "c.toml"
+        path.write_text("[centre]\ngeneral_bays = 7\n[day]\nhours = 3\n", encoding="utf-8")
+        assert main(["config", str(tmp_path / "out.toml"), "-c", str(path), "-g", "4"]) == 0
+        s = cfg.load(tmp_path / "out.toml")
+        assert s.facility.general_bays == 4 and s.horizon == 180
+
+    def test_config_errors_exit_cleanly(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        path = tmp_path / "bad.toml"
+        path.write_text("[centre]\nbays = 3\n", encoding="utf-8")
+        assert main(["day", "-c", str(path)]) == 2
+        assert "unknown key" in capsys.readouterr().err
+
+    def test_fit_and_sens(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+        data = tmp_path / "visits.csv"
+        _records(days=5).to_csv(data, index=False)
+        out = tmp_path / "fitted.toml"
+        assert (
+            main(
+                ["fit", str(data), "-o", str(out), "--started", "started", "--finished", "finished"]
+            )
+            == 0
+        )
+        assert cfg.load(out).horizon == 9 * 60
+        assert (
+            main(["sens", "-c", str(out), "-H", "2", "-r", "2", "-j", "1", "--save", str(tmp_path)])
+            == 0
+        )
+        assert (tmp_path / "sensitivity.csv").exists()
+        assert "as assumed" in capsys.readouterr().out
+
+    def test_racing_sweep_from_the_cli(self, capsys: pytest.CaptureFixture[str]) -> None:
+        assert (
+            main(
+                [
+                    "sweep",
+                    "-a",
+                    "1-2",
+                    "-i",
+                    "2",
+                    "-g",
+                    "4,6",
+                    "-e",
+                    "1",
+                    "-M",
+                    "4",
+                    "-r",
+                    "4",
+                    "-f",
+                    "-H",
+                    "3",
+                    "-j",
+                    "1",
+                ]
+            )
+            == 0
+        )
+        assert "facility-days" in capsys.readouterr().out
