@@ -145,13 +145,15 @@ def kpis(run: Run) -> dict[str, float]:
     def rate(n: int) -> float:
         return 100.0 * n / arrivals if arrivals else math.nan
 
+    # One column per wait, so a row sums to the visit's total: the mechanic wait
+    # (NaN with one mechanic per bay) is one more term, not added to each stage.
     waits = done[["wait_advisor", "wait_inspection", "wait_bay"]].astype(float)
-    waits = waits.add(done["wait_mechanic"].astype(float).fillna(0.0), axis=0)
+    waits = waits.assign(wait_mechanic=done["wait_mechanic"].astype(float).fillna(0.0))
     time_in_system = (done["left"] - done["arrived"]).astype(float)
     revenue = float(v["revenue"].sum())
     scenario, params = run.scenario, run.params
     wages = sum(
-        scenario.staffed_minutes(r, run.closed_at, run.absent.get(r, 0))
+        scenario.staffed_minutes(r, run.closed_at, run.off_sick.get(r, ()))
         / 60.0
         * params.money.wage(r, run.facility)
         for r in p.RESOURCES
@@ -190,7 +192,7 @@ def kpis(run: Run) -> dict[str, float]:
         "wait_inspection": _mean(v["wait_inspection"].astype(float)),
         "wait_bay": _mean(v["wait_bay"].astype(float)),
         "wait_mechanic": _mean(v["wait_mechanic"].astype(float)),
-        "wait_total": _mean(waits.sum(axis=1, min_count=3)),
+        "wait_total": _mean(waits.sum(axis=1, min_count=4)),
         "wait_entered": _mean(entered["queued"].astype(float)),
         "time_in_system": _mean(time_in_system),
         "time_in_system_p95": float(time_in_system.quantile(0.95)) if len(done) else math.nan,

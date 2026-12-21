@@ -37,7 +37,7 @@ from __future__ import annotations
 import itertools
 import math
 import operator
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
 
@@ -174,13 +174,19 @@ class Scenario:
         counts = [s.count for s in self.shifts if s.resource == resource]
         return max([self.facility.count(resource), *counts])
 
-    def rota(self, resource: str, absent: int = 0) -> list[tuple[float, int]]:
+    def rota(self, resource: str, off_sick: Collection[int] = ()) -> list[tuple[float, int]]:
         """``(minute, on duty)`` from opening to closing, one entry per change.
 
         From the horizon on (overtime), the facility's own count applies.
-        ``absent`` people off sick are missing from every level.
+        ``off_sick`` lists who is absent, as positions on the rota: with ``n`` on
+        duty, people ``0`` to ``n - 1`` are in, so someone who works only on a
+        shift that raises the level is missed during that shift and not before.
         """
-        base = max(0, self.facility.count(resource) - absent)
+
+        def present(n: int) -> int:
+            return n - sum(1 for k in off_sick if k < n)
+
+        base = present(self.facility.count(resource))
         level: dict[float, int] = {0.0: base}
         for shift in sorted(
             (s for s in self.shifts if s.resource == resource), key=lambda s: s.start
@@ -190,7 +196,7 @@ class Scenario:
                 continue
             if end < self.horizon:
                 level.setdefault(end, base)
-            level[start] = max(0, shift.count - absent)
+            level[start] = present(shift.count)
         level[self.horizon] = base
         points, last = [], None
         for t in sorted(level):
@@ -199,9 +205,11 @@ class Scenario:
                 last = level[t]
         return points
 
-    def staffed_minutes(self, resource: str, closed_at: float, absent: int = 0) -> float:
+    def staffed_minutes(
+        self, resource: str, closed_at: float, off_sick: Collection[int] = ()
+    ) -> float:
         """Unit-minutes of ``resource`` on duty from opening until ``closed_at``."""
-        points = self.rota(resource, absent)
+        points = self.rota(resource, off_sick)
         total = 0.0
         for (t, level), (t_next, _) in zip(points, [*points[1:], (closed_at, 0)], strict=True):
             total += level * max(0.0, min(t_next, closed_at) - t)
@@ -363,8 +371,8 @@ class Run:
     trace: pd.DataFrame = field(repr=False)
     """One row per minute: per stage, customers queueing ``q_``, units serving
     ``busy_`` and units on duty ``on_``."""
-    absent: dict[str, int] = field(default_factory=dict)
-    """Staff off sick that day, by resource."""
+    off_sick: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    """Who is off sick that day, by resource, as positions on its rota."""
     log: tuple[tuple[int, float, str, float | None], ...] = field(default=(), repr=False)
     """Every move each vehicle made, in order: see :attr:`events`."""
 
@@ -377,6 +385,11 @@ class Run:
         mechanics' pool, ``wait`` for a mechanic and ``work``; ``parts`` waiting
         for a part, then ``work`` again; ``renege``; ``pay``; ``done``."""
         return pd.DataFrame(list(self.log), columns=["vehicle", "time", "state", "mood"])
+
+    @property
+    def absent(self) -> dict[str, int]:
+        """How many are off sick that day, by resource."""
+        return {r: len(who) for r, who in self.off_sick.items()}
 
     @property
     def name(self) -> str:
@@ -651,8 +664,9 @@ def _admit(
     env.process(_vehicle(env, centre, job, customer, visit))
 
 
-def absences(scenario: Scenario, seed: int) -> dict[str, int]:
-    """How many of each resource's staff are off sick on the day ``seed``.
+def absences(scenario: Scenario, seed: int) -> dict[str, tuple[int, ...]]:
+    """Who of each resource's staff is off sick on the day ``seed``, as positions
+    on its rota (see :meth:`Scenario.rota`).
 
     The same for both models and for every facility tried: person k of a
     resource is absent when the k-th number of its stream falls below the rate.
@@ -665,9 +679,10 @@ def absences(scenario: Scenario, seed: int) -> dict[str, int]:
         people = scenario.capacity(resource)
         if not people or not scenario.facility.staffed(resource):
             continue
-        count = int((staff_stream(seed, index).random(people) < rate).sum())
-        if count:
-            absent[resource] = count
+        draws = staff_stream(seed, index).random(people)
+        who = tuple(k for k, u in enumerate(draws) if u < rate)
+        if who:
+            absent[resource] = who
     return absent
 
 
@@ -733,7 +748,7 @@ def simulate(
     samples: list[dict[str, float]] = []
     absent = absences(scenario, seed)
     for resource, stage in STAGE_OF.items():
-        rota = scenario.rota(resource, absent.get(resource, 0))
+        rota = scenario.rota(resource, absent.get(resource, ()))
         if stage in centre.resources and rota != [(0.0, centre.resources[stage].capacity)]:
             env.process(_rota(env, centre, stage, rota))
     env.process(_arrivals(env, centre, model, scenario, seed, visits))
@@ -765,6 +780,6 @@ def simulate(
         closed_at=closed_at,
         visits=frame,
         trace=trace,
-        absent=absent,
+        off_sick=absent,
         log=tuple(centre.log),
     )

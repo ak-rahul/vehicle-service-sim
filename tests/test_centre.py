@@ -12,7 +12,7 @@ import pytest
 from vssim import config as cfg
 from vssim import params as p
 from vssim.cli import main
-from vssim.engine import Scenario, simulate
+from vssim.engine import Scenario, absences, simulate
 from vssim.experiment import KNOB, KNOBS, facility_of, grid, sensitivity, stress, sweep
 from vssim.fit import fit
 from vssim.kpis import kpis
@@ -28,6 +28,32 @@ class TestShifts:
         assert s.rota("advisors") == [(0.0, 3), (120.0, 1), (180.0, 2)]
         assert s.capacity("advisors") == 3
         assert s.rota("general_bays") == [(0.0, 5)]
+
+    def test_someone_off_sick_is_missed_only_while_on_the_rota(self) -> None:
+        """Person k is on duty whenever more than k are. Someone who works only on
+        a shift used to be taken off the regular level for the whole day too."""
+        s = Scenario(p.Facility(advisors=1), shifts=(p.Shift("advisors", 0, 2, 3),))
+        assert s.rota("advisors", off_sick=(2,)) == [(0.0, 2), (120.0, 1)]
+        assert s.rota("advisors", off_sick=(0,)) == [(0.0, 2), (120.0, 0)]
+        assert s.rota("advisors", off_sick=(1, 2)) == [(0.0, 1)]
+        assert s.staffed_minutes("advisors", s.horizon, off_sick=(2,)) == pytest.approx(
+            2 * 120.0 + (s.horizon - 120.0)
+        )
+
+    def test_a_shift_does_not_change_who_of_the_regulars_is_off(self) -> None:
+        """Absences were drawn over the most ever on duty and all taken off the
+        regulars, so a short peak shift made the rest of the day worse."""
+        params = replace(D, absences=p.Absences(0.2))
+        pool = p.Facility(mechanics=2)
+        plain = Scenario(pool, params=params)
+        peak = Scenario(pool, params=params, shifts=(p.Shift("mechanics", 3, 4, 6),))
+        for seed in range(200):
+            regulars = [k for k in absences(peak, seed).get("mechanics", ()) if k < 2]
+            assert regulars == list(absences(plain, seed).get("mechanics", ()))
+            assert peak.rota("mechanics", absences(peak, seed).get("mechanics", ()))[0] == (
+                0.0,
+                2 - len(regulars),
+            )
 
     def test_overlapping_shifts_are_refused(self) -> None:
         with pytest.raises(ValueError, match="overlap"):

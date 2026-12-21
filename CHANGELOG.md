@@ -26,6 +26,7 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - *Turned away at triage* counts vehicles triaged and out of their bay, as *repaired* does. A vehicle still in its bay at closing used to count as turned away.
 - Rush windows are hours of the day, 0 to 24: one past 24 never matched and was silently ignored.
 - A seed may be any whole number, a numpy one included.
+- Absences fall on people, not on a head count. Someone who works only on an extra shift is missed during that shift; the regulars used to lose a person for the whole day instead. And since absences were drawn over the most staff ever on duty and all taken off the regulars, adding a short peak shift used to make the rest of the day worse. `Run.off_sick` says who is off; `Run.absent` still gives how many.
 - Overtime ends once nothing more can happen. A day whose only mechanic was off sick used to never end, its trace growing until memory ran out; then it ran to a 24-hour cap, paying everyone else overtime to wait. The cap stays as a backstop.
 
 ### Your own centre
@@ -41,6 +42,7 @@ A rewrite. What was wrong with the previous version, and why each change was mad
 - Outcomes: *still inside at close*, *repaired*, *turned away at triage*, utilisation (busy time over on-duty time), overtime.
 - **Queueing per vehicle that came in**: every minute queued by everyone who did not drive past, including waits cut short by giving up or by closing. Unlike stage waits, it cannot be flattered by losing impatient customers; the sweep's `wait` objective uses it.
 - **Goodwill**: an expected number of customers lost for good (from balks, reneges and long waits) times a lifetime value, and *profit after lost goodwill*, a sweep objective (`value`).
+- *Total wait per completed visit* counts the wait for a pooled mechanic once. It was added to each of the three stage waits, so it counted three times.
 
 ### Experiments
 

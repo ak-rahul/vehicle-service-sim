@@ -67,6 +67,16 @@ class TestKpis:
         expected = (done["wait_advisor"] + done["wait_inspection"] + done["wait_bay"]).mean()
         assert kpis(run)["wait_total"] == pytest.approx(expected)
 
+    def test_total_wait_counts_the_mechanic_wait_once(self) -> None:
+        """With a pool, the wait for a mechanic used to be added to all three stage
+        waits before they were summed, so it counted three times."""
+        run = simulate("des", Scenario(p.Facility(2, 2, 5, 1, mechanics=3)), seed=1)
+        done = run.visits[run.visits["outcome"] == "completed"]
+        assert done["wait_mechanic"].fillna(0.0).mean() > 1.0  # the case in question
+        stages = done[["wait_advisor", "wait_inspection", "wait_bay", "wait_mechanic"]]
+        expected = stages.fillna({"wait_mechanic": 0.0}).sum(axis=1).mean()
+        assert kpis(run)["wait_total"] == pytest.approx(expected)
+
     def test_an_empty_day_reports_nan_not_zero(self) -> None:
         k = kpis(simulate("des", Scenario(horizon=0.5), seed=0))
         assert k["arrivals"] == 0
