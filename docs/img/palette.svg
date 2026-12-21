@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="96" viewBox="0 0 768 96" role="img" aria-label="The palette: Night, Slate Blue for DES, Vermilion for the hybrid, Jade for served, Mustard for drove past, Plum for gave up">
+  <g font-family="Georgia, 'Times New Roman', serif" font-style="italic" font-size="12" fill="#8b949e" text-anchor="middle">
+    <rect x="0" y="8" width="128" height="52" fill="#11151f"/>
+    <rect x="128" y="8" width="128" height="52" fill="#5b8fe0"/>
+    <rect x="256" y="8" width="128" height="52" fill="#e05a3a"/>
+    <rect x="384" y="8" width="128" height="52" fill="#1ab28c"/>
+    <rect x="512" y="8" width="128" height="52" fill="#bc9a1a"/>
+    <rect x="640" y="8" width="128" height="52" fill="#a85186"/>
+    <line x1="0" y1="66" x2="768" y2="66" stroke="#8b949e" stroke-width="0.5"/>
+    <text x="64" y="84">Night</text>
+    <text x="192" y="84">Slate · DES</text>
+    <text x="320" y="84">Vermilion · hybrid</text>
+    <text x="448" y="84">Jade · served</text>
+    <text x="576" y="84">Mustard · drove past</text>
+    <text x="704" y="84">Plum · gave up</text>
+  </g>
+</svg>

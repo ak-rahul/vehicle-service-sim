@@ -1,83 +1,84 @@
-# 🚗 Vehicle Service Center: Advanced Hybrid Simulation Platform
+<div align="center">
 
-[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![SimPy](https://img.shields.io/badge/SimPy-Simulation-green.svg)](https://simpy.readthedocs.io/)
-[![Mesa](https://img.shields.io/badge/Mesa-ABM-orange.svg)](https://mesa.readthedocs.io/)
-[![Streamlit](https://img.shields.io/badge/Streamlit-Premium_UI-red.svg)](https://streamlit.io/)
+<br>
 
-A state-of-the-art simulation platform evaluating operational efficiencies in a Heavy-Duty Vehicle Service Center. This platform implements a **Hybrid Modelling Approach**, fusing **Discrete Event Simulation (DES)** with **Agent-Based Modelling (ABM)** for unmatched behavioral accuracy.
+# _vssim_
 
----
+**a vehicle service centre, simulated twice**
 
-## 🏗️ Core Architecture & Innovation
+<sub>ONE CENTRE &nbsp;·&nbsp; TWO MODELS &nbsp;·&nbsp; THE SAME DAY, TWICE</sub>
 
-### 1. Hybrid Simulation Engine
-The platform operates on a dual-layer architecture:
-- **DES Layer (SimPy):** Manages the physical environment, resource constraints (Advisors, Inspection Bays, Service Bays), and the linear workflow of vehicles.
-- **ABM Layer (Mesa):** Models each customer as an autonomous agent with distinct personality types (**Conservative, Steady, Aggressive**) and dynamic emotional states (**Liu-Zhen Model**).
+<br>
 
-### 2. Statistical Rigor
-- **NHPP Arrival Process:** Uses a **Non-Homogeneous Poisson Process** with Lewis-Shedler thinning to model time-dependent arrival rates (rush hours vs. off-peak).
-- **Lognormal Service Times:** All service durations follow Lognormal distributions for realistic right-skewed non-negative time modeling.
-- **Priority Queuing:** Resources utilize `simpy.PriorityResource` where agitated/aggressive agents can receive queue priority under specific conditions.
+<img src="docs/img/plate.png" alt="Two panels, DES and Hybrid. Each of the day's 24 vehicles is a thread from arrival to departure: green ending in a dot for served, plum ending in a bar for gave up, grey running to the close for still inside. Shaded columns mark the morning and lunch rushes; the last two hours are hatched, taking no new vehicles." width="860">
 
-### 3. Psychological Decision Engine
-- **Dynamic Balking:** Agents evaluate queue lengths at entry and decide to leave if the wait exceeds their personality-driven threshold.
-- **Continuous Reneging:** Implementation of the **Liu-Zhen Continuous Emotional Decay**. Emotion decays exponentially over wait time: $E(t) = E_0 e^{-\alpha t}$. If $E(t)$ falls below a threshold, the agent reneges (leaves the queue).
+_Plate I. The same ten hours, twice, at a centre that is busy but coping.
+On quiet days the two models agree; push demand up and they part company._
+
+<br>
+
+</div>
 
 ---
 
-## 🚀 Getting Started
+<div align="center">
 
-### 1. Installation
+|                                                                      |                                                                       |
+| -------------------------------------------------------------------: | :-------------------------------------------------------------------- |
+|        [_the same day, twice_](docs/how-it-works.md#two-models-one-day) | a queueing network and a crowd of moody customers, on identical days |
+|           [_moods that sour_](docs/how-it-works.md#customers-and-their-moods) | patience that shrinks as they wait, solved exactly, never polled      |
+|             [_many days, honestly_](docs/how-it-works.md#many-days-not-one) | replications, 95% intervals, differences paired day by day           |
+|                       [_under pressure_](docs/guide.md#under-pressure) | demand turned up until the two models part company                   |
+|                       [_your own centre_](docs/guide.md#your-own-centre) | one small file: shifts, breaks, mechanics, prices; or fitted to your job cards |
+|                       [_a better set-up_](docs/guide.md#find-a-better-set-up) | every combination of staff and bays, raced, contenders flagged       |
+|                                     [_what matters_](docs/guide.md#what-matters) | each assumption turned up and down, to see which ones the answer hangs on |
+|                                     [_the dashboard_](docs/guide.md#the-dashboard) | eight tabs, every chart interactive, every number downloadable        |
+|                                 [_watch the day_](docs/guide.md#watch-the-day) | the day replayed as an animation, both models at once, cars souring as they wait |
+|                                       [_a printed plate_](docs/guide.md#plates) | one day as a picture, like the one above                              |
+
+<sub>[_the guide_](docs/guide.md): every command and what the numbers mean &nbsp;·&nbsp; [_how it works_](docs/how-it-works.md): the model, the maths, the code &nbsp;·&nbsp; [_the audit_](docs/audit.md): what was wrong, and what changed</sub>
+
+</div>
+
+---
+
+<div align="center">
+
+_set in motion_
+
+</div>
+
 ```bash
-# Clone the repository
-git clone https://github.com/ak-rahul/vehicle-service-sim.git
-cd vehicle-service-sim
-
-# Set up environment
-python -m venv .venv
-source .venv/bin/activate  # Windows: .venv\Scripts\activate
-
-# Install optimized dependencies
-pip install -r requirements.txt
+uv sync
+uv run vssim app        # the dashboard
+uv run vssim compare    # DES against hybrid over 20 paired days
+uv run vssim stress     # the same, as demand rises
+uv run vssim sweep -f   # race 135 set-ups
+uv run vssim sens       # which assumption moves profit most
 ```
 
-### 2. Run the Premium Dashboard (Recommended)
-Experience the full analytical power with interactive visualizations and optimization tools.
-```bash
-streamlit run app.py
-```
-
-### 3. Command Line Interface (CLI)
-Run head-to-head comparisons of DES and Hybrid models with detailed KPI output.
-```bash
-python run.py --mode both --time 600 --verbose
-```
+<div align="center"><sub>Python 3.11+ &nbsp;·&nbsp; <a href="https://docs.astral.sh/uv/">uv</a> &nbsp;·&nbsp; <a href="docs/guide.md#commands">every command</a> &nbsp;·&nbsp; <a href="docs/how-it-works.md#developing">developing</a></sub></div>
 
 ---
 
-## 📊 Analytical Capabilities
+<div align="center">
 
-- **KPI Comparison:** Evaluate Throughput Rate, Balk Rate, Renege Rate, and Multi-stage Wait Times.
-- **Vectorized Analysis:** High-performance data processing using vectorized Pandas operations.
-- **Parallel Optimization Sweep:** Brute-force parameter optimization parallelized across CPU cores using `ProcessPoolExecutor`.
+_with thanks to_
 
----
+|                 |                                                                             |
+| --------------: | :-------------------------------------------------------------------------- |
+|         _clock_ | [SimPy](https://simpy.readthedocs.io), discrete-event simulation            |
+|          _dice_ | [NumPy](https://numpy.org) random streams, one per vehicle                  |
+|         _maths_ | [SciPy](https://scipy.org): the Lambert W function, Student's t             |
+|      _arrivals_ | thinning, after P. A. W. Lewis and G. S. Shedler (1979)                     |
+| _pictures_      | [Plotly](https://plotly.com/python/), [Matplotlib](https://matplotlib.org), [Streamlit](https://streamlit.io) |
 
-## 🏆 Resource Optimization Results
-The platform includes an automated search engine to minimize total wait time. 
-**Typical Optimal Setup:**
-- **Advisors:** 2
-- **Inspection Bays:** 2
-- **General Bays:** 6
-- **Express Bays:** 2
-*(Results vary based on arrival intensity $\lambda$ and service rate $\mu$)*
+<br>
 
----
+<img src="docs/img/palette.svg" alt="" width="600">
 
-## 📜 Documentation & methodology
-Detailed methodology, including the Liu-Zhen model parameters and flowchart logic, can be found in the `docs/` directory.
+<br><br>
 
----
-© Developed for Advanced Agentic Coding.
+<sub>Code under [MIT](LICENSE.md).</sub>
+
+</div>

@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --surface: #11151f; --bg: #0b0e15; --ink: #ece6d8; --ink2: #9aa0ab; --axis: #3a404c; --accent: #e05a3a; }
+  html, body { overflow-x: hidden; margin: 0; background: var(--bg); color: var(--ink); font: 13px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 6px 2px 10px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 7px 16px; font: inherit; font-weight: 600; cursor: pointer; min-width: 84px; }
+  button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--axis); min-width: 0; padding: 6px 10px; font-weight: 400; }
+  select { background: var(--surface); color: var(--ink); border: 1px solid var(--axis); border-radius: 6px; padding: 6px 8px; font: inherit; }
+  input[type=range] { flex: 1 1 220px; accent-color: var(--accent); min-width: 160px; }
+  .clock { font-variant-numeric: tabular-nums; font-size: 15px; min-width: 150px; }
+  .clock b { color: var(--ink); }
+  .clock span { color: var(--ink2); font-size: 12px; }
+  .legend { display: flex; flex-wrap: wrap; gap: 6px 16px; color: var(--ink2); font-size: 12px; padding: 8px 2px 0; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  #wrap { position: relative; }
+  canvas { display: block; width: 100%; border-radius: 6px; }
+  #tip { position: absolute; pointer-events: none; background: #1b2130; border: 1px solid var(--axis); color: var(--ink); padding: 6px 8px; border-radius: 6px; font-size: 12px; max-width: min(300px, 80vw); display: none; z-index: 2; }
+</style>
+</head>
+<body>
+<div class="bar">
+  <button id="play">Play</button>
+  <button id="restart" class="ghost" title="Back to opening">⏮</button>
+  <label>Speed
+    <select id="speed">
+      <option value="2">2 min / s</option>
+      <option value="5">5 min / s</option>
+      <option value="10" selected>10 min / s</option>
+      <option value="20">20 min / s</option>
+      <option value="40">40 min / s</option>
+    </select>
+  </label>
+  <input id="scrub" type="range" min="0" step="0.1" value="0" aria-label="Time of day">
+  <div class="clock" id="clock"></div>
+</div>
+<div id="wrap"><canvas id="c"></canvas><div id="tip"></div></div>
+<div class="legend" id="legend"></div>
+<script>
+"use strict";
+const D = __PAYLOAD__;
+const S = D.style;
+document.documentElement.style.setProperty("--surface", S.surface);
+document.documentElement.style.setProperty("--ink", S.ink);
+document.documentElement.style.setProperty("--ink2", S.ink2);
+
+const TRANSIT = 1.2;   // sim minutes a car takes to move between places
+const FADE = 5;        // sim minutes a departing car stays visible
+const GAP = 14;
+let LANE_H = 300, compact = false;   // compact: a phone-width screen
+const AXIS = "#3a404c", GRID = "#262b36", PARTS = "#c98a1a";
+const CONTENT = [232, 226, 212], UPSET = [224, 67, 42];
+const END = D.end + FADE;
+
+// ─── Preprocess: segments, slots, queues ──────────────────────────────────────
+
+const BAYS = new Set(["General", "Express"]);
+function place(state, bay) {
+  if (state === "arrive") return { zone: "gate" };
+  if (state === "balk" || state === "renege" || state === "done") return { zone: "gone", how: state };
+  if (state === "pay") return { zone: "pay" };
+  if (state.startsWith("q:")) { const st = state.slice(2); return { zone: "queue", st: BAYS.has(st) ? "Bay" : st, bay: st }; }
+  if (state.startsWith("s:")) { const st = state.slice(2); return { zone: "slot", st, sub: BAYS.has(st) ? "work" : "serve" }; }
+  return { zone: "slot", st: bay, sub: state };   // wait, work, parts: still in the bay
+}
+
+for (const lane of D.lanes) {
+  lane.queues = { Advisor: [], Inspection: [], Bay: [] };
+  const intervals = [];
+  for (const car of lane.cars) {
+    const segs = [];
+    let bay = null;
+    car.ev.forEach(([t, state, mood], i) => {
+      if (state === "s:General" || state === "s:Express") bay = state.slice(2);
+      const next = car.ev[i + 1];
+      const t1 = next ? next[0] : Infinity;
+      if (next && t1 <= t && !["arrive", "balk", "renege", "done"].includes(state)) return; // passed straight through
+      segs.push({ t0: t, t1, state, m0: mood, m1: next ? next[2] : mood, ...place(state, bay) });
+    });
+    car.segs = segs;
+    car.start = segs.length ? segs[0].t0 : Infinity;
+    // one slot interval per stretch at the same station
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.zone !== "slot" || (i > 0 && segs[i - 1].zone === "slot" && segs[i - 1].st === s.st)) continue;
+      let j = i; while (j + 1 < segs.length && segs[j + 1].zone === "slot" && segs[j + 1].st === s.st) j++;
+      const iv = { st: s.st, t0: s.t0, t1: segs[j].t1, segs: segs.slice(i, j + 1) };
+      intervals.push(iv);
+    }
+    for (const s of segs) if (s.zone === "queue") lane.queues[s.st].push({ car, t0: s.t0, t1: s.t1 });
+  }
+  intervals.sort((a, b) => a.t0 - b.t0);
+  const busyUntil = {};
+  for (const iv of intervals) {
+    const pool = busyUntil[iv.st] || (busyUntil[iv.st] = []);
+    let k = pool.findIndex((end) => end <= iv.t0);
+    if (k < 0) { k = pool.length; pool.push(0); }
+    pool[k] = iv.t1;
+    for (const s of iv.segs) s.slot = k;
+  }
+  lane.slotsUsed = Object.fromEntries(Object.entries(busyUntil).map(([k, v]) => [k, v.length]));
+  lane.byStart = [...lane.cars].sort((a, b) => a.start - b.start);
+}
+
+function segAt(car, t) {
+  const segs = car.segs;
+  if (!segs.length || t < segs[0].t0) return -1;
+  let lo = 0, hi = segs.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (segs[mid].t0 <= t) lo = mid; else hi = mid - 1; }
+  return lo;
+}
+
+function moodAt(seg, t) {
+  if (seg.m0 == null) return null;
+  if (!isFinite(seg.t1) || seg.m1 == null || seg.m1 === seg.m0 || seg.t1 <= seg.t0) return seg.m0;
+  const f = Math.min(1, Math.max(0, (t - seg.t0) / (seg.t1 - seg.t0)));
+  return seg.m0 * Math.pow(seg.m1 / seg.m0, f);   // mood decays exponentially while queueing
+}
+
+// ─── Layout ───────────────────────────────────────────────────────────────────
+
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+let W = 900, H = 0;
+
+function grid(n, x, y, w, h, maxCell) {
+  // centres of n cells filling the box, as large as fits
+  let best = { cell: 0, cols: 1 };
+  for (let cols = 1; cols <= Math.max(1, n); cols++) {
+    const rows = Math.ceil(n / cols);
+    const cell = Math.min(w / cols, h / rows, maxCell);
+    if (cell > best.cell) best = { cell, cols };
+  }
+  const { cell, cols } = best, rows = Math.ceil(n / cols);
+  const ox = x + (w - cols * cell) / 2, oy = y + (h - rows * cell) / 2;
+  return { cell, at: (i) => ({ x: ox + (i % cols + 0.5) * cell, y: oy + (Math.floor(i / cols) + 0.5) * cell }) };
+}
+
+function queueBox(x, w, top, bottom) {
+  // a queue starts level with the desks and grows downwards
+  const y = top + (bottom - top) * 0.3;
+  return { x, y, w, h: bottom - 8 - y };
+}
+
+function layout(laneIndex) {
+  const lane = D.lanes[laneIndex];
+  const y0 = laneIndex * (LANE_H + GAP), top = y0 + (compact ? 62 : 46), bottom = y0 + LANE_H - (compact ? 30 : 40);
+  const cols = compact
+    ? { Advisor: [0, 0.25], Inspection: [0.25, 0.47], Bay: [0.47, 1] }
+    : { gate: [0, 0.07], Advisor: [0.07, 0.28], Inspection: [0.28, 0.48], Bay: [0.48, 0.84], out: [0.84, 1] };
+  const maxCell = compact ? 32 : 46;
+  const px = (k) => ({ x: cols[k][0] * W, w: (cols[k][1] - cols[k][0]) * W });
+  const L = { y0, top, bottom, cols: {}, slots: {}, queues: {} };
+  for (const k of Object.keys(cols)) L.cols[k] = px(k);
+  const cap = D.capacity;
+  for (const st of ["Advisor", "Inspection"]) {
+    const c = L.cols[st], qw = c.w * 0.45;
+    L.queues[st] = queueBox(c.x + 8, qw - 12, top, bottom);
+    const n = Math.max(cap[st], lane.slotsUsed[st] || 0, 1);
+    L.slots[st] = { n, g: grid(n, c.x + qw, top, c.w - qw - (compact ? 4 : 8), bottom - top, maxCell) };
+  }
+  const c = L.cols.Bay, qw = c.w * 0.28;
+  L.queues.Bay = queueBox(c.x + 8, qw - 12, top, bottom);
+  const nx = Math.max(cap.Express, lane.slotsUsed.Express || 0);
+  const ng = Math.max(cap.General, lane.slotsUsed.General || 0, 1);
+  const g = grid(nx + ng, c.x + qw, top, c.w - qw - (compact ? 4 : 8), bottom - top - (cap.Mechanic || compact ? 18 : 0), maxCell + 4);
+  L.slots.Express = { n: nx, g: { cell: g.cell, at: (i) => g.at(i) } };
+  L.slots.General = { n: ng, g: { cell: g.cell, at: (i) => g.at(nx + i) } };
+  if (compact) {   // no columns for arriving and paying: a strip under the bays, the left edge
+    L.pay = { x: c.x + qw, y: bottom - 14, w: c.w - qw - 4, h: 12 };
+    L.exit = { x: W - 6, y: bottom - 8 };
+    L.gate = { x: 6, y: top + 8 };
+  } else {
+    const o = L.cols.out;
+    L.pay = { x: o.x + 10, y: top, w: o.w - 20, h: (bottom - top) * 0.42 };
+    L.exit = { x: o.x + o.w - 12, y: top + (bottom - top) * 0.25 };
+    L.gate = { x: L.cols.gate.x + L.cols.gate.w / 2, y: top + (bottom - top) * 0.45 };
+  }
+  return L;
+}
+
+function queueSpot(box, i) {
+  const step = compact ? 10 : 13, per = Math.max(1, Math.floor(box.w / step));
+  const rows = Math.max(1, Math.floor(box.h / step));
+  if (i >= per * rows) return null;
+  return { x: box.x + box.w - (i % per + 0.5) * step, y: box.y + (Math.floor(i / per) + 0.5) * step };
+}
+
+// ─── Where each car is ────────────────────────────────────────────────────────
+
+function queueOrder(lane, st, t) {
+  return lane.queues[st].filter((q) => q.t0 <= t && t < q.t1).sort((a, b) => a.t0 - b.t0 || a.car.id - b.car.id).map((q) => q.car);
+}
+
+function basePos(L, lane, car, seg, t, orders) {
+  switch (seg.zone) {
+    case "gate": return { x: L.gate.x, y: L.gate.y };
+    case "queue": {
+      const line = orders ? orders[seg.st] : queueOrder(lane, seg.st, t);
+      const i = line.indexOf(car);
+      return queueSpot(L.queues[seg.st], Math.max(0, i)) || { x: L.queues[seg.st].x + 4, y: L.queues[seg.st].y + L.queues[seg.st].h - 6 };
+    }
+    case "slot": return L.slots[seg.st].g.at(seg.slot || 0);
+    case "pay": {
+      const box = L.pay, i = (car.id * 7) % 12, per = compact ? 12 : 4;
+      return { x: box.x + ((i % per) + 0.5) * box.w / per, y: box.y + (Math.floor(i / per) + 0.5) * box.h / Math.ceil(12 / per) };
+    }
+    default: return null;
+  }
+}
+
+function carState(L, lane, car, t, orders) {
+  const k = segAt(car, t);
+  if (k < 0) return null;
+  const seg = car.segs[k];
+  let pos, alpha = 1;
+  if (seg.zone === "gone") {
+    const age = t - seg.t0;
+    if (age > FADE) return null;
+    const prev = k > 0 ? car.segs[k - 1] : null;
+    const from = prev ? basePos(L, lane, car, prev, seg.t0 - 1e-6, null) || L.gate : L.gate;
+    const f = age / FADE;
+    alpha = 1 - f;
+    if (seg.how === "done") pos = { x: from.x + (L.exit.x - from.x) * Math.min(1, f * 2), y: from.y + (L.exit.y - from.y) * Math.min(1, f * 2) };
+    else if (seg.how === "balk") pos = { x: from.x, y: from.y - 60 * f };
+    else pos = { x: from.x, y: from.y + 50 * f };
+  } else {
+    pos = basePos(L, lane, car, seg, t, orders);
+    const age = t - seg.t0;
+    if (age < TRANSIT && k > 0) {
+      const from = basePos(L, lane, car, car.segs[k - 1], seg.t0 - 1e-6, null);
+      if (from) {
+        const f = age / TRANSIT, e = f * f * (3 - 2 * f);
+        pos = { x: from.x + (pos.x - from.x) * e, y: from.y + (pos.y - from.y) * e };
+      }
+    }
+  }
+  return { pos, alpha, seg, mood: moodAt(seg, t) };
+}
+
+// ─── Drawing ──────────────────────────────────────────────────────────────────
+
+function mix(a, b, f) { return `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * f)).join(",")})`; }
+function moodColour(m) { return mix(CONTENT, UPSET, Math.min(1, Math.max(0, (0.85 - m) / 0.55))); }
+function onDuty(lane, st, t) { const a = lane.onDuty[st]; if (!a || !a.length) return D.capacity[st]; return a[Math.min(a.length - 1, Math.max(0, Math.floor(t)))]; }
+
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+let drawn = [];
+function draw(t) {
+  ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  ctx.fillStyle = "#0b0e15"; ctx.fillRect(0, 0, W, H);
+  drawn = [];
+  D.lanes.forEach((lane, li) => {
+    const L = layout(li);
+    ctx.fillStyle = S.surface; roundRect(0, L.y0, W, LANE_H, 8); ctx.fill();
+    ctx.font = `600 14px ${S.font}`; ctx.fillStyle = lane.colour; ctx.textBaseline = "alphabetic";
+    ctx.fillText(lane.name, 12, L.y0 + 22);
+    if (!compact) {
+      ctx.font = `12px ${S.font}`; ctx.fillStyle = S.ink2;
+      ctx.fillText(lane.moody ? "customers whose mood sours as they wait" : "customers with fixed patience", 12 + ctx.measureText(lane.name).width * 1.25 + 8, L.y0 + 22);
+    }
+
+    const orders = { Advisor: queueOrder(lane, "Advisor", t), Inspection: queueOrder(lane, "Inspection", t), Bay: queueOrder(lane, "Bay", t) };
+    // headings and queue counts
+    const heads = compact
+      ? [["Advisor", "Advisors"], ["Inspection", "Inspect"], ["Bay", "Repair bays"]]
+      : [["gate", "Arrive"], ["Advisor", "Advisors"], ["Inspection", "Inspection"], ["Bay", "Repair bays"], ["out", "Pay and go"]];
+    const pad = compact ? 6 : 8, small = compact ? 11 : 12;
+    for (const [k, label] of heads) {
+      const c = L.cols[k];
+      ctx.fillStyle = S.ink; ctx.font = `600 ${small}px ${S.font}`;
+      ctx.fillText(label, c.x + pad, L.top - (compact ? 8 : 6));
+      if (orders[k] !== undefined) {
+        const n = orders[k].length;
+        ctx.fillStyle = n ? "#f0b08f" : S.ink2; ctx.font = `${small}px ${S.font}`;
+        ctx.fillText(n ? (compact ? `${n} wait` : `${n} waiting`) : (compact ? "—" : "no queue"), c.x + pad, L.bottom + (compact ? 16 : 18));
+      }
+      if (k !== "gate" && c.x > 0) { ctx.strokeStyle = GRID; ctx.beginPath(); ctx.moveTo(c.x, L.top - 22); ctx.lineTo(c.x, L.y0 + LANE_H - 10); ctx.stroke(); }
+    }
+    // slots
+    for (const st of ["Advisor", "Inspection", "Express", "General"]) {
+      const sl = L.slots[st]; if (!sl.n) continue;
+      const on = onDuty(lane, st, t), s = sl.g.cell * 0.82;
+      for (let i = 0; i < sl.n; i++) {
+        const c = sl.g.at(i);
+        roundRect(c.x - s / 2, c.y - s / 2, s, s, 5);
+        ctx.fillStyle = i < on ? "#161b27" : "#0e1119"; ctx.fill();
+        ctx.strokeStyle = i < on ? AXIS : GRID; ctx.setLineDash(i < on ? [] : [3, 3]); ctx.stroke(); ctx.setLineDash([]);
+        if (st === "Express" || i >= on) {
+          ctx.fillStyle = S.ink2;
+          if (compact) {   // a corner mark: a label across a small bay would hide the car
+            ctx.font = `9px ${S.font}`; ctx.fillText(i >= on ? "off" : "E", c.x - s / 2 + 3, c.y - s / 2 + 10);
+          } else {
+            ctx.font = `10px ${S.font}`; ctx.textAlign = "center";
+            ctx.fillText(i >= on ? "off" : "express", c.x, c.y + s / 2 - 4); ctx.textAlign = "left";
+          }
+        }
+      }
+    }
+    if (D.capacity.Mechanic) {
+      const tm = Math.min(Math.max(0, Math.floor(t)), (lane.busy.Mechanic || []).length - 1);
+      const busy = (lane.busy.Mechanic || [])[tm] || 0, on = onDuty(lane, "Mechanic", t);
+      let text = `Mechanics: ${busy} of ${on} working`;
+      if (D.capacity.Junior) text += ` · juniors ${(lane.busy.Junior || [])[tm] || 0} of ${onDuty(lane, "Junior", t)}`;
+      ctx.fillStyle = S.ink2; ctx.font = `${compact ? 11 : 12}px ${S.font}`;
+      if (compact) {   // on the heading line, right-aligned: the foot of the column has the queue count
+        text = `mech ${busy}/${on}` + (D.capacity.Junior ? ` · jr ${(lane.busy.Junior || [])[tm] || 0}/${onDuty(lane, "Junior", t)}` : "");
+        ctx.textAlign = "right"; ctx.fillText(text, W - 6, L.top - 8); ctx.textAlign = "left";
+      } else {
+        ctx.fillText(text, L.cols.Bay.x + L.cols.Bay.w * 0.28, L.bottom + 2);
+      }
+    }
+    // tally
+    let served = 0, balked = 0, reneged = 0, inside = 0, revenue = 0;
+    for (const car of lane.byStart) {
+      if (car.start > t) break;
+      const k = segAt(car, t), seg = car.segs[k];
+      if (seg.zone === "gone") { if (seg.how === "done") { served++; revenue += car.revenue; } else if (seg.how === "balk") balked++; else reneged++; }
+      else inside++;
+      const st = carState(L, lane, car, t, orders);
+      if (!st || !st.pos) continue;
+      const r = compact ? 4.2 : 5.5;
+      ctx.globalAlpha = st.alpha;
+      const fill = lane.moody && st.mood != null ? moodColour(st.mood) : lane.colour;
+      ctx.beginPath(); ctx.arc(st.pos.x, st.pos.y, r, 0, 2 * Math.PI);
+      if (st.seg.sub === "wait") { ctx.lineWidth = 2; ctx.strokeStyle = fill; ctx.stroke(); }
+      else { ctx.fillStyle = fill; ctx.fill(); }
+      if (st.seg.sub === "parts") { ctx.lineWidth = 2; ctx.strokeStyle = PARTS; ctx.beginPath(); ctx.arc(st.pos.x, st.pos.y, r + 3, 0, 2 * Math.PI); ctx.stroke(); }
+      if (car.booked) { ctx.lineWidth = 1.2; ctx.strokeStyle = S.ink; ctx.beginPath(); ctx.arc(st.pos.x, st.pos.y, r + 1.5, 0, 2 * Math.PI); ctx.stroke(); }
+      ctx.globalAlpha = 1; ctx.lineWidth = 1;
+      drawn.push({ x: st.pos.x, y: st.pos.y, car, lane, seg: st.seg, mood: st.mood, t });
+    }
+    // tally text
+    if (compact) {
+      ctx.font = `11px ${S.font}`; ctx.fillStyle = S.ink2;
+      ctx.fillText(`${served} served · ${balked} drove past · ${reneged} gave up · ${inside} in · $${Math.round(revenue).toLocaleString()}`, 12, L.y0 + 38);
+      return;
+    }
+    const o = L.cols.out;
+    const lines = [[`${served}`, "served"], [`${balked}`, "drove past"], [`${reneged}`, "gave up"], [`${inside}`, "inside"], [`$${Math.round(revenue).toLocaleString()}`, "taken"]];
+    lines.forEach(([v, label], i) => {
+      const y = L.top + (L.bottom - L.top) * 0.5 + i * 19;
+      ctx.font = `600 13px ${S.font}`; ctx.fillStyle = S.ink; ctx.textAlign = "right";
+      ctx.fillText(v, o.x + 64, y); ctx.textAlign = "left";
+      ctx.font = `12px ${S.font}`; ctx.fillStyle = S.ink2; ctx.fillText(label, o.x + 70, y);
+    });
+    if (t >= D.horizon) {
+      ctx.fillStyle = "rgba(224,90,58,0.12)"; ctx.fillRect(0, L.y0 + 28, L.cols.gate.w, LANE_H - 40);
+      ctx.save(); ctx.translate(L.cols.gate.x + 18, L.y0 + LANE_H - 24); ctx.rotate(-Math.PI / 2);
+      ctx.fillStyle = "#f0b08f"; ctx.font = `600 11px ${S.font}`; ctx.fillText("DOORS CLOSED", 0, 0); ctx.restore();
+    }
+  });
+}
+
+// ─── Controls ─────────────────────────────────────────────────────────────────
+
+const play = document.getElementById("play"), scrub = document.getElementById("scrub");
+const speed = document.getElementById("speed"), clock = document.getElementById("clock");
+scrub.max = END.toFixed(1);
+let t = 0, playing = false, last = 0;
+
+function hm(m) { const h = Math.floor(m / 60), mm = Math.floor(m % 60); return `${h}:${String(mm).padStart(2, "0")}`; }
+function setClock() {
+  const state = t < D.horizon ? `doors close at ${hm(D.horizon)}` : (t < D.end ? "doors closed: finishing the work" : "the day is over");
+  clock.innerHTML = `<b>${hm(t)}</b> after opening <span>· ${state} · seed ${D.seed}</span>`;
+}
+function render() { draw(t); scrub.value = t.toFixed(1); setClock(); }
+function tick(now) {
+  if (!playing) return;
+  const dt = last ? (now - last) / 1000 : 0; last = now;
+  t = Math.min(END, t + dt * Number(speed.value));
+  render();
+  if (t >= END) { playing = false; play.textContent = "Replay"; return; }
+  requestAnimationFrame(tick);
+}
+play.onclick = () => {
+  if (t >= END) t = 0;
+  playing = !playing; play.textContent = playing ? "Pause" : "Play";
+  if (playing) { last = 0; requestAnimationFrame(tick); }
+};
+document.getElementById("restart").onclick = () => { t = 0; render(); };
+scrub.oninput = () => { t = Number(scrub.value); render(); };
+
+function resize() {
+  W = Math.max(280, document.getElementById("wrap").clientWidth);
+  compact = W < 860;
+  legend();
+  LANE_H = compact ? 232 : 300;
+  H = D.lanes.length * LANE_H + (D.lanes.length - 1) * GAP;
+  canvas.width = Math.round(W * devicePixelRatio); canvas.height = Math.round(H * devicePixelRatio);
+  canvas.style.height = H + "px";
+  render();
+  fit();
+}
+// Size the dashboard's frame to the player, so a wide screen leaves no gap below it.
+function fit() {
+  try {
+    const f = window.frameElement;
+    if (!f) return;
+    const h = Math.ceil(document.body.getBoundingClientRect().height) + 4;
+    if (Math.abs(f.getBoundingClientRect().height - h) > 2) { f.style.height = h + "px"; f.height = String(h); }
+    const box = f.parentElement;  // Streamlit's container holds the height it was asked for
+    if (box && box.getAttribute("data-testid") === "stElementContainer") { box.style.height = h + "px"; box.style.flex = `0 0 ${h}px`; }
+  } catch (e) { /* a cross-origin frame keeps the height it was given */ }
+}
+new ResizeObserver(resize).observe(document.getElementById("wrap"));
+
+// hover: who is this?
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);  // names come from centre files
+const tip = document.getElementById("tip");
+const WHERE = { gate: "arriving", pay: "paying", queue: "queueing", slot: "being served" };
+canvas.addEventListener("mousemove", (e) => {
+  const r = canvas.getBoundingClientRect(), x = (e.clientX - r.left) * (W / r.width), y = e.clientY - r.top;
+  let hit = null, bestD = 81;
+  for (const d of drawn) { const dd = (d.x - x) ** 2 + (d.y - y) ** 2; if (dd < bestD) { bestD = dd; hit = d; } }
+  if (!hit) { tip.style.display = "none"; return; }
+  const s = hit.seg;
+  let where = WHERE[s.zone] || ({ balk: "drove past", renege: "gave up waiting", done: "done" }[s.how]);
+  if (s.zone === "queue") where += ` for ${s.bay === "Advisor" ? "an advisor" : s.bay === "Inspection" ? "inspection" : "a " + s.bay.toLowerCase() + " bay"}, ${Math.round(hit.t - s.t0)} min so far`;
+  if (s.zone === "slot") where = s.sub === "wait" ? "in a bay, waiting for a mechanic" : s.sub === "parts" ? "in a bay, waiting for a part" : s.st === "Advisor" ? "with an advisor" : s.st === "Inspection" ? "being inspected" : `under repair (${s.st.toLowerCase()} bay)`;
+  const mood = hit.mood != null ? ` · mood ${hit.mood.toFixed(2)}` : "";
+  tip.innerHTML = `<b>#${hit.car.id}</b> ${esc(hit.car.kind)}${hit.car.booked ? " · booked" : ""}${hit.car.express ? " · express job" : ""}${mood}<br>${where}`;
+  tip.style.display = "block";
+  tip.style.left = Math.max(0, Math.min(r.width - tip.offsetWidth - 4, e.clientX - r.left + 12)) + "px";
+  tip.style.top = (y + 12) + "px";
+});
+canvas.addEventListener("mouseleave", () => { tip.style.display = "none"; });
+
+// legend
+const hyb = D.lanes.find((l) => l.moody), des = D.lanes.find((l) => !l.moody);
+function legend() { document.getElementById("legend").innerHTML = [
+  des ? `<span><i style="background:${des.colour}"></i>${des.name} customer</span>` : "",
+  hyb ? `<span><i style="background:${mix(CONTENT, UPSET, 0)}"></i>${hyb.name}: content</span><span><i style="background:${mix(CONTENT, UPSET, 1)}"></i>upset</span>` : "",
+  `<span><i style="border:2px solid ${S.ink2};width:7px;height:7px"></i>in a bay, waiting for a mechanic</span>`,
+  `<span><i style="background:${S.ink2};box-shadow:0 0 0 2px #0b0e15,0 0 0 4px ${PARTS};margin:0 9px 0 4px"></i>waiting for a part</span>`,
+  `<span><i style="background:${S.ink2};box-shadow:0 0 0 1.5px ${S.ink};margin:0 7px 0 2px"></i>booked</span>`,
+  `<span>dashed bay: off duty${compact ? " · E: express bay" : ""} · hover a car for details</span>`,
+].join(""); }
+resize();
+</script>
+</body>
+</html>

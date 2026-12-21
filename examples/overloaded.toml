@@ -1,0 +1,20 @@
+# The centre this project started from: far more customers than it can serve.
+# About 114 vehicles arrive in ten hours, four times what five general bays can
+# repair, with heavy morning and lunch-time rushes and no last drop-off.
+# The general bays are busy almost all day and about half the customers leave
+# without being served. It is where the plain queue and the moody customers
+# disagree most.
+#
+# Run it:  vssim compare -c examples/overloaded.toml
+
+[arrivals]
+per_hour = 6.0
+rush = [
+    [0, 2, 3.0],  # morning drop-off
+    [2, 3, 1.5],
+    [4, 5, 1.5],
+    [5, 7, 3.0],  # lunch-time drop-off
+]
+
+[money]
+price_general_hourly = 80.0

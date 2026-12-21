@@ -1,0 +1,22 @@
+# A US general-repair shop, with its money set from published 2024–25 figures.
+# Arrivals, service times and customer behaviour keep the built-in assumptions:
+# no open data covers them (see docs/how-it-works.md, "Where the numbers come from").
+#
+# Run it:  vssim day -c examples/us-shop.toml
+
+[centre]
+advisors = 2
+inspection_bays = 2
+general_bays = 5
+express_bays = 1
+
+[money]
+# Automotive service technicians and mechanics, median pay May 2024:
+# $23.88 an hour (US Bureau of Labor Statistics, Occupational Outlook Handbook).
+# Benefits and payroll taxes are not included.
+wage_mechanic = 23.88
+# Inspectors are technicians too.
+wage_inspector = 23.88
+# National average posted labour rate, about $132 an hour (Tekmetric, 2026);
+# PartsTech's September 2025 survey puts most shops between $100 and $159.
+price_general_hourly = 132.0
