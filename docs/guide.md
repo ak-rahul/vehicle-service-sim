@@ -246,7 +246,7 @@ rate = 0.05            # each person is off sick on a given day with this chance
 
 Booked customers never drive past a queue, and `--demand` scales walk-ins only. A sweep over a few centre files with different `per_day` shows how many slots you can promise before walk-ins start giving up. While a part is on its way, the vehicle keeps its bay but a pooled mechanic works elsewhere, so parts waits call for more bays rather than more mechanics. With absences, both models and every set-up in a sweep lose the same people on the same day; whoever is off is not paid.
 
-**Fitting to your records.** `vssim fit` reads a CSV with one row per visit and estimates, from the arrival times, the opening hours and the arrival rate hour by hour; given when work started and finished, it also fits the general repair time. It writes a centre file with everything else unchanged:
+**Fitting to your records.** `vssim fit` reads a CSV with one row per visit and estimates, from the arrival times, the opening hours (a night shift across midnight included) and the arrival rate hour by hour; given when work started and finished, it also fits the general repair time. It writes a centre file with everything else unchanged:
 
 ```bash
 uv run vssim fit visits.csv -o centre.toml --arrived checked_in --started work_start --finished work_end
@@ -301,9 +301,9 @@ Every KPI, as defined in [`kpis.py`](../src/vssim/kpis.py):
 | Completed | served and driven home |
 | Balked | saw the bay queue from the lot and drove past |
 | Reneged | joined a queue and gave up waiting |
-| Still inside at close | in a queue or a bay when the doors shut (zero with overtime) |
+| Still inside at close | in a queue or a bay when the doors shut (zero with overtime, unless they wait for staff who are off sick) |
 | Repaired | jobs finished in a bay |
-| Turned away at triage | reached a bay, but the centre could not do the work (5% of jobs) |
+| Turned away at triage | triaged in a bay and out again: the centre could not do the work (5% of jobs) |
 | Completion, balk, renege rate | each as a share of arrivals; with *still inside* they sum to 100% |
 | Wait for an advisor, inspection, a bay | mean minutes queued, over the vehicles served at that stage |
 | Wait in the bay for a mechanic | the same, with a separate pool of mechanics |

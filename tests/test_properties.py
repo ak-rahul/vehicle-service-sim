@@ -22,7 +22,7 @@ from vssim import params as p
 from vssim.customers import renege_time
 from vssim.engine import OUTCOMES, OVERTIME_LIMIT, STAGES, Scenario, simulate
 from vssim.experiment import holm
-from vssim.kpis import kpis
+from vssim.kpis import LEFT_THE_BAY, kpis
 
 SETTINGS = settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 
@@ -80,14 +80,25 @@ def test_every_day_balances_its_books(scenario: Scenario, seed: int) -> None:
         gone = v[v["outcome"] != "in_system"]
         assert (gone["left"] >= gone["arrived"] - 1e-9).all()
         assert v.loc[v["outcome"] == "in_system", "left"].isna().all()
-        if scenario.overtime:  # everyone is finished, unless nobody of some kind came in
-            assert k["in_system"] == 0 or run.overtime == OVERTIME_LIMIT
+        if scenario.overtime and k["in_system"] and run.overtime < OVERTIME_LIMIT:
+            # Overtime ended early with vehicles inside: only because each waits for
+            # staff who are not there (off sick), so nothing more could happen.
+            last = run.trace.iloc[-1]
+            for _, visit in v[v["outcome"] == "in_system"].iterrows():
+                stages = [visit["stage"]]
+                if visit["stage"] == "Mechanic" and visit["express"] and "on_Junior" in last:
+                    stages.append("Junior")  # an express job would take a junior too
+                assert all(last[f"on_{s}"] == 0 for s in stages), visit.to_dict()
         stage_waits = v[["wait_advisor", "wait_inspection", "wait_bay", "wait_mechanic"]].astype(
             float
         )
         assert (stage_waits.fillna(0.0) >= 0).all().all()
         assert (v["queued"] + 1e-9 >= stage_waits.fillna(0.0).sum(axis=1)).all()
         assert not v.loc[v["booked"] & (v["outcome"] == "balked")].shape[0]
+        # every vehicle out of its bay was either repaired or turned away, and no other
+        out_of_bay = int(v["stage"].isin(LEFT_THE_BAY).sum())
+        assert k["repaired"] + k["unrepairable"] == out_of_bay
+        assert k["completed"] <= out_of_bay
         assert (v.loc[v["parts_delay"] > 0, "repairable"]).all()
         juniors = v[v["crew"] == "Junior"]
         assert juniors["express"].all()

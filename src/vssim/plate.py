@@ -24,6 +24,7 @@ import matplotlib as mpl
 mpl.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.axes import Axes
+from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
 from vssim.engine import Run
@@ -67,50 +68,57 @@ def draw(runs: Sequence[Run], path: str | Path, caption: str | None = None) -> P
         fig, axes = plt.subplots(
             1, len(runs), figsize=(6.2 * len(runs), 7.2), sharey=True, facecolor=PAPER
         )
-        axes = [axes] if len(runs) == 1 else list(axes)
-        for ax, run in zip(axes, runs, strict=True):
-            _panel(ax, run, end, n)
-        axes[0].set_ylabel("vehicles, in order of arrival", fontstyle="italic")
-
-        handles = [
-            Line2D([], [], color=COLOURS["completed"], lw=1.4, marker="o", ms=4, label="served"),
-            Line2D(
-                [],
-                [],
-                color=COLOURS["reneged"],
-                lw=1.4,
-                marker="|",
-                ms=8,
-                mew=1.6,
-                label="gave up waiting",
-            ),
-            Line2D(
-                [],
-                [],
-                color=COLOURS["balked"],
-                lw=0,
-                marker="o",
-                ms=5,
-                mfc="none",
-                mew=1.2,
-                label="drove past",
-            ),
-            Line2D([], [], color=COLOURS["in_system"], lw=1.0, alpha=0.7, label="inside at close"),
-        ]
-        fig.legend(
-            handles=handles,
-            loc="lower center",
-            ncol=4,
-            frameon=False,
-            bbox_to_anchor=(0.5, 0.0),
-            prop={"style": "italic", "size": 10},
-        )
-        if caption:
-            fig.suptitle(caption, fontstyle="italic", fontsize=13, color=INK, y=0.985)
-        fig.tight_layout(rect=(0, 0.05, 1, 0.96 if caption else 1))
-        fig.savefig(path, dpi=200, facecolor=PAPER)
-        plt.close(fig)
+        try:
+            _compose(fig, [axes] if len(runs) == 1 else list(axes), runs, end, n, caption)
+            fig.savefig(path, dpi=200, facecolor=PAPER)
+        finally:  # an unknown suffix raises in savefig: never leave the figure open
+            plt.close(fig)
     return path
+
+
+def _compose(
+    fig: Figure, axes: list[Axes], runs: Sequence[Run], end: float, n: int, caption: str | None
+) -> None:
+    """Every panel, the shared legend and the caption."""
+    for ax, run in zip(axes, runs, strict=True):
+        _panel(ax, run, end, n)
+    axes[0].set_ylabel("vehicles, in order of arrival", fontstyle="italic")
+    handles = [
+        Line2D([], [], color=COLOURS["completed"], lw=1.4, marker="o", ms=4, label="served"),
+        Line2D(
+            [],
+            [],
+            color=COLOURS["reneged"],
+            lw=1.4,
+            marker="|",
+            ms=8,
+            mew=1.6,
+            label="gave up waiting",
+        ),
+        Line2D(
+            [],
+            [],
+            color=COLOURS["balked"],
+            lw=0,
+            marker="o",
+            ms=5,
+            mfc="none",
+            mew=1.2,
+            label="drove past",
+        ),
+        Line2D([], [], color=COLOURS["in_system"], lw=1.0, alpha=0.7, label="inside at close"),
+    ]
+    fig.legend(
+        handles=handles,
+        loc="lower center",
+        ncol=4,
+        frameon=False,
+        bbox_to_anchor=(0.5, 0.0),
+        prop={"style": "italic", "size": 10},
+    )
+    if caption:
+        fig.suptitle(caption, fontstyle="italic", fontsize=13, color=INK, y=0.985)
+    fig.tight_layout(rect=(0, 0.05, 1, 0.96 if caption else 1))
 
 
 def _panel(ax: Axes, run: Run, end: float, n: int) -> None:

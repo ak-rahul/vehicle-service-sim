@@ -175,8 +175,9 @@ def _map(
     """``[job(x) for x in items]``, spread over a process pool, results in order.
 
     ``workers=1`` runs inline, as does any call whose pool cannot start (a
-    frozen interpreter, a sandbox, a script read from stdin). ``done`` sees each
-    result as it arrives.
+    frozen interpreter, a sandbox, a script read from stdin). If the pool breaks
+    part-way, the items it did not finish run inline. ``done`` sees each result
+    once, as it arrives.
     """
     workers = max(1, min(workers or os.cpu_count() or 1, len(items)))
     results: list[R] = []
@@ -190,8 +191,9 @@ def _map(
                 return results
         except (cf.process.BrokenProcessPool, OSError, pickle.PicklingError) as exc:
             log.warning("process pool unavailable (%s); running inline", exc)
-    results = []
-    for item in items:
+    # Results arrive in order, so those already in hand are a prefix: keep them, and
+    # do not report them twice (a sweep counts its budget of days from ``done``).
+    for item in items[len(results) :]:
         results.append(job(item))
         if done:
             done(results[-1])
@@ -233,7 +235,7 @@ def stress(
     """
     _check_reps(reps)
     levels = sorted({float(d) for d in demands})
-    if not levels or levels[0] <= 0:
+    if not levels or not all(math.isfinite(d) and d > 0 for d in levels):
         raise ValueError(f"demand levels must be positive, got {list(demands)!r}")
     scenario = scenario or Scenario()
     tasks = [(d, m) for d in levels for m in MODELS]
@@ -648,7 +650,7 @@ KNOBS: tuple[Knob, ...] = (
     Knob(
         "wages",
         "Wages",
-        lambda s, f: _money(s, f, "wage_advisor", "wage_inspector", "wage_mechanic"),
+        lambda s, f: _money(s, f, "wage_advisor", "wage_inspector", "wage_mechanic", "wage_junior"),
     ),
     Knob(
         "lifetime_value",

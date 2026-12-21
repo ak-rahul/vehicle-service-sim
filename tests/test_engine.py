@@ -143,7 +143,13 @@ def test_demand_scales_arrivals() -> None:
 
 @pytest.mark.parametrize(
     ("kwargs", "error"),
-    [({"model": "abm"}, ValueError), ({"seed": -1}, ValueError), ({"seed": 1.5}, ValueError)],
+    [
+        ({"model": "abm"}, ValueError),
+        ({"seed": -1}, ValueError),
+        ({"seed": 1.5}, ValueError),
+        ({"seed": True}, ValueError),
+        ({"seed": "2"}, ValueError),
+    ],
 )
 def test_rejects_bad_arguments(kwargs: dict[str, object], error: type[Exception]) -> None:
     with pytest.raises(error):
@@ -253,3 +259,10 @@ def test_overtime_that_can_finish_is_unchanged(seed: int) -> None:
     run = simulate("hybrid", scenario, seed=seed)
     assert (run.visits["outcome"] != "in_system").all()
     assert run.closed_at == pytest.approx(run.events["time"].max())
+
+
+def test_a_numpy_seed_is_the_same_day_as_a_python_one() -> None:
+    a = simulate("des", Scenario(horizon=120.0), seed=np.int64(7))  # type: ignore[arg-type]
+    b = simulate("des", Scenario(horizon=120.0), seed=7)
+    assert a.seed == 7 and isinstance(a.seed, int)
+    pd.testing.assert_frame_equal(a.visits, b.visits)

@@ -58,7 +58,14 @@ PERSONALITY_RAMP = {
 TURN_COLOURS = {"low": "#2a9fd0", "high": "#c98a1a"}
 
 
-FACILITY_FIELDS = ("advisors", "inspection_bays", "general_bays", "express_bays", "mechanics")
+FACILITY_FIELDS = (
+    "advisors",
+    "inspection_bays",
+    "general_bays",
+    "express_bays",
+    "mechanics",
+    "juniors",
+)
 
 PERSONALITY_SYMBOLS = ("circle", "diamond", "square", "triangle-up")
 """A second cue beside the ramp's lightness, which is close between neighbours."""
@@ -192,7 +199,13 @@ def queues(runs: Sequence[Run]) -> go.Figure:
         "Express": "waiting for an express bay",
         "Mechanic": "in a bay, waiting for a mechanic",
     }  # an express job waiting for a junior is counted once, with the mechanics
-    stages = [s for s in STAGES if s in titles and all(r.trace[f"on_{s}"].any() for r in runs)]
+    # A stage the centre has, or one somebody queued for: a desk whose only advisor is
+    # off sick has nobody on duty all day, and that is where the queue builds.
+    stages = [
+        s
+        for s in STAGES
+        if s in titles and any(r.trace[f"on_{s}"].any() or r.trace[f"q_{s}"].any() for r in runs)
+    ] or ["Advisor"]
     fig = make_subplots(
         rows=len(stages),
         cols=1,
@@ -510,9 +523,9 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
     )
     hover = (
         "%{customdata[0]} adv · %{customdata[1]} insp · %{customdata[2]} gen · "
-        "%{customdata[3]} exp · %{customdata[4]} mech (0: one per bay)<br>"
+        "%{customdata[3]} exp · %{customdata[4]} mech (0: one per bay) · %{customdata[5]} jr<br>"
         + label
-        + ": %{customdata[5]}<extra>%{fullData.name}</extra>"
+        + ": %{customdata[6]}<extra>%{fullData.name}</extra>"
     )
     for name, rows, colour in (
         ("worse than the best", results[~tied], RULED_OUT),
@@ -522,7 +535,7 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
             continue
         custom = [
             [
-                *r[list(FACILITY_FIELDS)].astype(int).tolist(),
+                *(int(r.get(field, 0) or 0) for field in FACILITY_FIELDS),
                 KPI[kpi].format_ci(r[kpi], r[f"{kpi}_ci"]),
             ]
             for _, r in rows.iterrows()
@@ -568,6 +581,7 @@ def frontier(results: pd.DataFrame, kpi: str, current: p.Facility | None = None)
             & (results["general_bays"] == current.general_bays)
             & (results["express_bays"] == current.express_bays)
             & (results["mechanics"] == (current.mechanics or 0))
+            & (results.get("juniors", 0) == current.juniors)
         ]
         if not match.empty:
             fig.add_scatter(

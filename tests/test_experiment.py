@@ -226,6 +226,16 @@ class TestCli:
         assert main(["plate", str(tmp_path / "p.svg"), "--hours", "2", "--caption", "a test"]) == 0
         assert (tmp_path / "p.svg").read_text(encoding="utf-8").startswith("<?xml")
 
+    def test_a_plate_in_an_unknown_format_fails_cleanly(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        import matplotlib.pyplot as plt
+
+        before = len(plt.get_fignums())
+        assert main(["plate", str(tmp_path / "p.xyz"), "--hours", "2"]) == 2
+        assert "xyz" in capsys.readouterr().err
+        assert len(plt.get_fignums()) == before  # the figure was closed, not leaked
+
     def test_short_flags(self, capsys: pytest.CaptureFixture[str]) -> None:
         assert (
             main(
@@ -398,3 +408,40 @@ def test_a_centre_file_beyond_the_sidebar_is_fitted_not_fatal() -> None:
     notes = app.session_state["loaded"]
     assert any("general bays 40 → 30" in n for n in notes)
     assert any("demand 5 → 3" in n for n in notes)
+
+
+def test_a_pool_that_breaks_part_way_finishes_inline_without_repeating(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Results already in hand are kept and reported once: a sweep counts its
+    budget of days from them, so reporting twice would end it early."""
+    import concurrent.futures as cf
+
+    from vssim import experiment
+
+    class Breaks:
+        def __init__(self, max_workers: int) -> None:
+            pass
+
+        def __enter__(self) -> Breaks:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            pass
+
+        def map(self, job, items):  # type: ignore[no-untyped-def]
+            yield job(items[0])
+            yield job(items[1])
+            raise cf.process.BrokenProcessPool("a worker died")
+
+    monkeypatch.setattr(experiment.cf, "ProcessPoolExecutor", Breaks)
+    calls: list[int] = []
+    seen: list[int] = []
+
+    def square(x: int) -> int:
+        calls.append(x)
+        return x * x
+
+    assert experiment._map(square, [1, 2, 3, 4], workers=4, done=seen.append) == [1, 4, 9, 16]
+    assert calls == [1, 2, 3, 4]
+    assert seen == [1, 4, 9, 16]

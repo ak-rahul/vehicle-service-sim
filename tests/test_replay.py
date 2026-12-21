@@ -99,3 +99,49 @@ def test_charts_handle_juniors(runs) -> None:  # type: ignore[no-untyped-def]
 def test_names_from_a_centre_file_are_escaped_in_the_tooltip() -> None:
     page = html([simulate(m, Scenario(), seed=1) for m in ("des", "hybrid")])
     assert "${esc(hit.car.kind)}" in page
+
+
+def test_juniors_brought_in_by_a_shift_are_drawn() -> None:
+    scenario = Scenario(
+        p.Facility(mechanics=3), shifts=(p.Shift("juniors", 1, 4, 2),), horizon=300.0
+    )
+    data = payload([simulate(m, scenario, seed=2) for m in ("des", "hybrid")])
+    assert data["capacity"]["Junior"] == 2
+    assert data["capacity"]["Mechanic"] == 3
+
+
+def test_a_desk_with_nobody_on_duty_still_shows_its_queue() -> None:
+    """The queue panel used to be dropped when every advisor was off sick,
+    which is just when the queue there is longest."""
+    from vssim import charts
+
+    scenario = Scenario(
+        p.Facility(advisors=1), shifts=(p.Shift("advisors", 0, 3, 0),), horizon=180.0
+    )
+    runs = [simulate(m, scenario, seed=3) for m in ("des", "hybrid")]
+    assert runs[0].trace["q_Advisor"].any()
+    titles = [a.text for a in charts.queues(runs).layout.annotations]
+    assert "waiting for an advisor" in titles
+
+
+def test_the_search_chart_tells_juniors_apart() -> None:
+    import pandas as pd
+
+    from vssim import charts
+
+    row = {
+        "advisors": 2,
+        "inspection_bays": 2,
+        "general_bays": 5,
+        "express_bays": 1,
+        "mechanics": 4,
+        "staff": 12,
+        "net_profit": 100.0,
+        "net_profit_ci": 5.0,
+        "contender": True,
+    }
+    results = pd.DataFrame([{**row, "juniors": 0}, {**row, "juniors": 2, "staff": 14}])
+    figure = charts.frontier(results, "net_profit", p.Facility(mechanics=4, juniors=2))
+    ring = next(t for t in figure.data if t.name == "today's set-up")
+    assert list(ring.x) == [14]
+    assert "jr" in figure.data[0].hovertemplate

@@ -125,6 +125,9 @@ KPIS: tuple[Kpi, ...] = (
 )
 KPI: dict[str, Kpi] = {k.key: k for k in KPIS}
 
+LEFT_THE_BAY = ("Paperwork", "Exit")
+"""Where a vehicle is once its work in the bay is over (see ``Visit.stage``)."""
+
 
 def _mean(series: pd.Series) -> float:
     series = series.dropna()
@@ -177,7 +180,9 @@ def kpis(run: Run) -> dict[str, float]:
         "booked": float(v["booked"].sum()) if params.bookings.per_day else math.nan,
         "absent": float(sum(run.absent.values())) if params.absences.rate else math.nan,
         "repaired": float(v["repaired"].sum()),
-        "unrepairable": float(((~v["repairable"]) & v["wait_bay"].notna()).sum()),
+        # Out of the bay, triaged as beyond the centre: the same moment ``repaired``
+        # is set for the others. A vehicle still in its bay at closing is neither.
+        "unrepairable": float(((~v["repairable"]) & v["stage"].isin(LEFT_THE_BAY)).sum()),
         "completion_rate": rate(counts["completed"]),
         "balk_rate": rate(counts["balked"]),
         "renege_rate": rate(counts["reneged"]),

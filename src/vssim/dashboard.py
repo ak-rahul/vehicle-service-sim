@@ -458,6 +458,9 @@ def _comparison_table(rec: dict[str, dict[str, float]]) -> pd.DataFrame:
 
 
 SWEEP_METHODS = {"full": "Every day", "race": "Race", "ocba": "OCBA"}
+# The most set-ups one search may try. The sliders allow over 100,000, which at
+# about 25 ms a day would keep the page busy for a day or more.
+MAX_SEARCH = 2000
 
 
 def _search(scenario: Scenario, seed: int) -> None:
@@ -502,6 +505,11 @@ def _search(scenario: Scenario, seed: int) -> None:
             a, i, g, e = (range(lo, hi + 1) for lo, hi in (adv, insp, gen, exp))
             juniors = (scenario.facility.juniors,) if pools else (0,)
             candidates = grid(a, i, g, e, pools, juniors)
+            if len(candidates) > MAX_SEARCH:
+                raise ValueError(
+                    f"{len(candidates):,} set-ups is too many to search here (at most "
+                    f"{MAX_SEARCH:,}). Narrow a range, or run `vssim sweep` from a terminal."
+                )
             bar = st.progress(0.0, f"Searching {len(candidates)} facilities…")
 
             def tick(done: int, total: int) -> None:

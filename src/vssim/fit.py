@@ -6,7 +6,8 @@ assumptions. A centre's own job cards usually do record when each vehicle
 arrived and, often, when work on it started and finished. From those this
 module estimates:
 
-* **opening hours**: the hours of the day that see at least 1 % of arrivals;
+* **opening hours**: the hours of the day that see at least 1 % of arrivals,
+  read round the clock, so a centre open across midnight is fitted too;
 * **the arrival profile**: mean arrivals per hour of the day, over the days in
   the data, as a base rate and a multiple for every hour that differs from it;
 * **general repair time**: a lognormal with the mean and spread of
@@ -159,6 +160,28 @@ def fit_patience(
     return fitted, Patience(factor, math.exp(low), math.exp(high), len(left), len(stayed), mean)
 
 
+def opening_hours(counts: np.ndarray, least: float) -> tuple[int, int]:
+    """The hour of the day a centre opens and how many hours it stays open.
+
+    ``counts`` are arrivals in each hour of the day, 0–23. An hour is busy if
+    it sees at least ``least``; the centre is closed during the longest run of
+    quiet hours, counted round the clock, so a centre open from 20:00 to 04:00
+    opens at 20 for 8 hours rather than at 0 for 24. Quiet hours between busy
+    ones (a lunch break) stay inside the day.
+    """
+    busy = np.asarray(counts) >= least
+    if busy.all():
+        return 0, 24
+    if not busy.any():
+        raise ValueError("no hour of the day sees enough arrivals to count as open")
+    longest, end, run = 0, 0, 0
+    for hour in range(48):  # twice round, so a quiet run across midnight is seen whole
+        run = 0 if busy[hour % 24] else run + 1
+        if run > longest:
+            longest, end = run, hour % 24
+    return (end + 1) % 24, 24 - longest
+
+
 def _times(frame: pd.DataFrame, column: str) -> pd.Series:
     if column not in frame:
         raise ValueError(
@@ -186,11 +209,13 @@ def fit(
     when = _times(frame, arrived).dropna()
     if len(when) < 20:
         raise ValueError(f"need at least 20 usable arrival times, found {len(when)}")
-    days = int(when.dt.normalize().nunique())
     by_hour = when.dt.hour.value_counts().reindex(range(24), fill_value=0)
-    open_hours = by_hour[by_hour >= MIN_SHARE * len(when)].index
-    opens, closes = int(open_hours.min()), int(open_hours.max()) + 1
-    rate = by_hour.loc[opens : closes - 1].to_numpy(float) / days  # vehicles an hour
+    opens, length = opening_hours(by_hour.to_numpy(), MIN_SHARE * len(when))
+    # A working day runs from opening, so a night shift's small hours count with the
+    # evening before: shift every time back by the opening hour before taking the date.
+    days = int((when - pd.to_timedelta(opens, unit="h")).dt.normalize().nunique())
+    hours_open = [(opens + k) % 24 for k in range(length)]
+    rate = by_hour.loc[hours_open].to_numpy(float) / days  # vehicles an hour, from opening
     per_hour = float(np.median(rate[rate > 0])) if (rate > 0).any() else float(rate.mean())
     rush = tuple(
         (float(h), float(h + 1), round(float(r / per_hour), 3))
@@ -221,7 +246,7 @@ def fit(
     elif seen or gave_up:
         raise ValueError("give both --seen and --gave-up, or neither")
 
-    scenario = replace(base, horizon=float(closes - opens) * 60.0, params=params)
+    scenario = replace(base, horizon=float(length) * 60.0, params=params)
     return Fit(
         scenario=scenario,
         days=days,

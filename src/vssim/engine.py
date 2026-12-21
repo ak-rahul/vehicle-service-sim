@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import operator
 from collections.abc import Generator
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Literal
@@ -101,10 +102,14 @@ class Scenario:
             raise TypeError("facility must be a Facility")
         if not isinstance(self.params, p.Params):
             raise TypeError("params must be a Params")
-        if not self.horizon > 0:
-            raise ValueError(f"horizon must be positive, got {self.horizon!r}")
-        if not self.demand > 0:
-            raise ValueError(f"demand must be positive, got {self.demand!r}")
+        # Finite as well as positive: an endless day, or endless arrivals, never finishes.
+        for name in ("horizon", "demand"):
+            value = getattr(self, name)
+            number = isinstance(value, int | float) and not isinstance(value, bool)
+            if not number or not math.isfinite(value) or not value > 0:
+                raise ValueError(f"{name} must be a positive number, got {value!r}")
+        if not isinstance(self.overtime, bool):
+            raise TypeError(f"overtime must be True or False, got {self.overtime!r}")
         object.__setattr__(self, "shifts", tuple(self.shifts))
         by_resource: dict[str, list[p.Shift]] = {}
         for shift in self.shifts:
@@ -675,8 +680,14 @@ def simulate(
     """Simulate one day of the centre and return what happened to every vehicle."""
     if model not in MODELS:
         raise ValueError(f"model must be one of {MODELS}, got {model!r}")
-    if not isinstance(seed, int) or isinstance(seed, bool) or seed < 0:
+    # Any whole number will do, a numpy one included; True, 2.0 and "2" will not.
+    try:
+        whole = None if isinstance(seed, bool) else operator.index(seed)
+    except TypeError:
+        whole = None
+    if whole is None or whole < 0:
         raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+    seed = whole
     scenario = scenario or Scenario()
 
     env = simpy.Environment()

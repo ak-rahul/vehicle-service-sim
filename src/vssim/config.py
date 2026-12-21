@@ -142,8 +142,12 @@ def parse(data: dict[str, Any]) -> Scenario:
         day = _table(data.get("day", {}), "day")
         _check_keys(day, {"hours", "demand", "overtime"}, "day")
         hours = day.get("hours", p.HORIZON / 60)
-        if not isinstance(hours, int | float) or isinstance(hours, bool) or not hours > 0:
+        number = isinstance(hours, int | float) and not isinstance(hours, bool)
+        if not number or not math.isfinite(hours) or not hours > 0:
             raise ConfigError(f"day.hours must be a positive number, got {hours!r}")
+        overtime = day.get("overtime", False)
+        if not isinstance(overtime, bool):
+            raise ConfigError(f"day.overtime must be true or false, got {overtime!r}")
         shifts = data.get("shifts", [])
         if not isinstance(shifts, list):
             raise ConfigError("shifts must be a list of [[shifts]] tables")
@@ -154,7 +158,7 @@ def parse(data: dict[str, Any]) -> Scenario:
             facility=facility,
             horizon=float(hours) * 60.0,
             demand=day.get("demand", 1.0),
-            overtime=bool(day.get("overtime", False)),
+            overtime=overtime,
             shifts=tuple(_shift(s, i) for i, s in enumerate(shifts)),
             params=params,
         )

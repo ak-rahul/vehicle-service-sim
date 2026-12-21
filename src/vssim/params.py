@@ -42,9 +42,18 @@ def _whole(name: str, value: object, least: int) -> None:
 
 
 def _number(name: str, value: object, *, low: float = 0.0, high: float = math.inf) -> None:
+    """A finite number in [low, high]. Infinity is refused even when ``high`` is
+    unbounded: an infinite rate or time would run the simulation forever."""
     ok = isinstance(value, int | float) and not isinstance(value, bool)
-    if not ok or not low <= float(value) <= high:  # type: ignore[arg-type]
+    if not ok or not math.isfinite(value) or not low <= float(value) <= high:  # type: ignore[arg-type]
         raise ValueError(f"{name} must be a number in [{low:g}, {high:g}], got {value!r}")
+
+
+def _lognormal(name: str, value: object) -> None:
+    """A distribution: anything that can ``draw(rng)``. Centre files only make
+    :class:`LogNormal`; code may plug in others (the queueing-theory tests do)."""
+    if not callable(getattr(value, "draw", None)):
+        raise ValueError(f"{name} must be a LogNormal(mean, std), got {value!r}")
 
 
 # ─── The facility ──────────────────────────────────────────────────────────────
@@ -215,7 +224,10 @@ class Arrivals:
             if len(window) != 3:
                 raise ValueError(f"a rush window is [from hour, to hour, multiple], got {window!r}")
             start, end, multiple = window
-            _number("a rush window's start", start)
+            # hours of the day after opening: the profile repeats daily, so a window
+            # past 24 h would never match
+            _number("a rush window's start", start, high=24.0)
+            _number("a rush window's end", end, high=24.0)
             _number("a rush window's multiple", multiple)
             if not end > start:
                 raise ValueError(f"a rush window must end after it starts, got {window!r}")
@@ -258,6 +270,8 @@ class Times:
     """How long a part not in stock takes to arrive (see ``jobs.parts_wait_share``)."""
 
     def __post_init__(self) -> None:
+        for name in ("advisor", "inspection", "repair_general", "repair_express", "parts_wait"):
+            _lognormal(f"times.{name}", getattr(self, name))
         for name in (
             "drive_to_bay",
             "clarify_scope",
@@ -307,6 +321,7 @@ class Personality:
         if not isinstance(self.name, str) or not self.name.strip():
             raise ValueError("a personality needs a name")
         _number(f"{self.name}.share", self.share, high=1.0)
+        _lognormal(f"{self.name}.patience", self.patience)
         _whole(f"{self.name}.balk_at", self.balk_at, 1)
         _number(f"{self.name}.decay", self.decay, high=1.0)
         if not isinstance(self.escalates, bool):

@@ -144,6 +144,15 @@ class TestCentreFile:
             ("[day]\nhours = -1", "positive"),
             ("[wages]\nx = 1", "unknown key"),
             ("not toml", "not valid TOML"),
+            # infinities used to be accepted, and the day then never ended
+            ("[day]\nhours = inf", "positive"),
+            ("[day]\ndemand = inf", "positive"),
+            ("[arrivals]\nper_hour = inf", "per_hour"),
+            ("[arrivals]\nrush = [[0, 1, inf]]", "multiple"),
+            ("[arrivals]\nrush = [[25, 26, 2]]", "start"),
+            ("[times]\npaperwork = nan", "paperwork"),
+            # a string used to read as true
+            ("[day]\novertime = 'no'", "true or false"),
         ],
     )
     def test_mistakes_are_explained(self, text: str, message: str) -> None:
@@ -202,6 +211,32 @@ class TestFit:
         result = fit(_records())
         assert result.repairs == 0
         assert result.scenario.params.times == D.times
+
+    def test_a_night_shift_opens_in_the_evening(self) -> None:
+        """Open 20:00–04:00: it used to come out as open all 24 hours from midnight."""
+        night = _records()
+        night["arrived"] += pd.to_timedelta(12, unit="h")  # 08:00–17:00 becomes 20:00–05:00
+        result = fit(night)
+        assert result.opens == 20 and result.scenario.horizon == 9 * 60
+        assert result.days == 20  # each night counted once, not once per date it touches
+        assert result.scenario.params.arrivals.rate(30) * 60 == pytest.approx(8, rel=0.15)
+
+    @pytest.mark.parametrize(
+        ("busy", "expected"),
+        [
+            (range(8, 17), (8, 9)),
+            ([*range(20, 24), *range(4)], (20, 8)),
+            ([*range(8, 12), *range(13, 17)], (8, 9)),  # a lunch break stays inside the day
+            (range(24), (0, 24)),
+            ([0], (0, 1)),
+        ],
+    )
+    def test_opening_hours(self, busy: list[int], expected: tuple[int, int]) -> None:
+        from vssim.fit import opening_hours
+
+        counts = np.zeros(24)
+        counts[list(busy)] = 10
+        assert opening_hours(counts, 1) == expected
 
     def test_bad_input(self) -> None:
         with pytest.raises(ValueError, match="no column"):
@@ -273,6 +308,9 @@ class TestStress:
             stress(SMALL, [0.0, 1.0], reps=2)
         with pytest.raises(ValueError, match="positive"):
             stress(SMALL, [], reps=2)
+        for bad in (float("inf"), float("nan")):
+            with pytest.raises(ValueError, match="positive"):
+                stress(SMALL, [1.0, bad], reps=2)
 
     def test_from_the_cli(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         args = ["stress", "-H", "3", "-x", "0.5,2", "-r", "2", "-j", "1", "-k", "renege_rate"]
@@ -354,3 +392,32 @@ class TestNewCommands:
             == 0
         )
         assert "facility-days" in capsys.readouterr().out
+
+
+def test_the_wages_knob_turns_every_wage() -> None:
+    """Juniors' pay used to stay put when wages were turned up or down."""
+    money = KNOB["wages"].turn(Scenario(), 2.0).params.money
+    base = p.DEFAULT.money
+    for name in ("wage_advisor", "wage_inspector", "wage_mechanic", "wage_junior"):
+        assert getattr(money, name) == 2 * getattr(base, name)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"horizon": float("inf")},
+        {"demand": float("inf")},
+        {"demand": float("nan")},
+        {"overtime": "no"},
+    ],
+)
+def test_a_scenario_that_could_never_finish_is_refused(bad: dict[str, object]) -> None:
+    with pytest.raises((ValueError, TypeError)):
+        Scenario(**bad)  # type: ignore[arg-type]
+
+
+def test_distributions_must_be_lognormals() -> None:
+    with pytest.raises(ValueError, match="LogNormal"):
+        p.Times(advisor=5.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="LogNormal"):
+        p.Personality("X", 1.0, 30.0, balk_at=3, decay=0.01)  # type: ignore[arg-type]

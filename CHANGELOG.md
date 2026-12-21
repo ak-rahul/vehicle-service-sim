@@ -8,6 +8,12 @@
 - **Waiting for parts.** A share of jobs stop halfway for a part (`jobs.parts_wait_share`, `times.parts_wait`). The vehicle keeps its bay; a pooled mechanic works elsewhere meanwhile.
 - **Absences.** Each member of staff can be off sick for the day (`[absences] rate`), the same people in both models and every set-up. Whoever is off is not paid.
 - **Junior mechanics.** A pool can have juniors (`juniors`, `-J`) who do express jobs only, for less pay. An express job takes whichever kind is free first.
+- Infinity is refused wherever a number is read (`hours`, `demand`, `per_hour`, a rush multiple, any time or price). A centre file with `demand = inf` used to load, and the day then never ended. `overtime` must be `true` or `false`; the string `"no"` used to read as true.
+- A time or patience that is not a distribution (a bare number, say) is refused where it is set, not when the first vehicle draws from it.
+- `vssim` reports a `--save` or `--out` it cannot write, and Ctrl-C, in one line instead of a traceback.
+- *Turned away at triage* counts vehicles triaged and out of their bay, as *repaired* does. A vehicle still in its bay at closing used to count as turned away.
+- Rush windows are hours of the day, 0 to 24: one past 24 never matched and was silently ignored.
+- A seed may be any whole number, a numpy one included.
 - Overtime ends once nothing more can happen. A day whose only mechanic was off sick used to never end, its trace growing until memory ran out; then it ran to a 24-hour cap, paying everyone else overtime to wait. The cap stays as a backstop.
 
 ### Statistics
@@ -16,6 +22,10 @@
 - **OCBA** (`vssim sweep --method ocba`, `--budget`): a fixed budget of facility-days, spent on the close and noisy comparisons with the leader.
 - **Morris screening** (`vssim sens --morris N`): elementary effects with every assumption moving at once, so interactions show up as spread.
 - **Patience from data** (`vssim fit --seen … --gave-up …`): one patience factor, fitted by maximum likelihood to waits that ended in giving up or in being served, with a profile-likelihood interval.
+- `stress` refuses an infinite or NaN demand level up front.
+- `vssim fit` finds the opening hours of a centre open across midnight (20:00 to 04:00, say), and counts each night once. It used to report such a centre open all day from midnight.
+- The *Wages* assumption in sensitivity and Morris turns juniors' pay too; it used to leave it out.
+- If the process pool breaks part-way, only the unfinished work runs inline. It all used to run again, and its progress was counted twice, so an OCBA sweep could stop short of its budget.
 
 ### Dashboard
 
@@ -26,6 +36,11 @@
 - The sidebar collapses fully on a wide screen. It used to leave a 100 px strip behind and keep the page pushed right.
 - Juniors no longer crash the *One day* tab; the utilisation chart shows them.
 - The replay uses `st.iframe` where Streamlit has it (`components.v1.html` is deprecated), and escapes personality names from a centre file in its tooltip.
+- *Find a better set-up* refuses a search of more than 2,000 set-ups. The sliders allowed over 100,000, a day or more of work.
+- *Queues through the day* keeps a stage's panel when nobody is on duty there but people are queueing, as when the only advisor is off sick. It used to hide exactly that queue.
+- The search chart shows juniors in its hover text, and rings today's set-up only, not every set-up with the same counts but different juniors.
+- `vssim plate` closes its figure when the file cannot be written (an unknown suffix, say).
+- The replay draws juniors (and mechanics) that a shift brings in, not only the centre's own count.
 - The third headline number reads *Queueing per visit*, so it fits on a laptop; its `?` gives the full name.
 
 ### Tests
@@ -34,6 +49,7 @@
 - Property-based tests (Hypothesis) on random centres: every arrival accounted for once, nobody served by absent staff, a seed is always the same day, files round-trip.
 - The renege time is now right for a vanishingly small mood decay (such as 5e-324), where it returned nonsense.
 - `vssim` options no longer drop a centre file's juniors.
+- The property test for overtime now matches the engine: a day may end with vehicles inside only when each waits for staff who are off sick.
 
 ## 1.0.0 (2026-12-20)
 

@@ -722,6 +722,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ValueError as exc:  # includes ConfigError
         print(f"vssim: {exc}", file=sys.stderr)
         return 2
+    except OSError as exc:  # --save or --out somewhere that cannot be written
+        print(f"vssim: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("vssim: interrupted", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":  # pragma: no cover

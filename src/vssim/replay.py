@@ -69,7 +69,6 @@ def payload(runs: Sequence[Run]) -> dict[str, Any]:
     if not runs:
         raise ValueError("nothing to replay")
     scenario = runs[0].scenario
-    f = scenario.facility
     return {
         "horizon": scenario.horizon,
         "end": max(r.closed_at for r in runs),
@@ -79,8 +78,9 @@ def payload(runs: Sequence[Run]) -> dict[str, Any]:
             "Inspection": scenario.capacity("inspection_bays"),
             "General": scenario.capacity("general_bays"),
             "Express": scenario.capacity("express_bays"),
-            "Mechanic": f.mechanics or 0,
-            "Junior": f.juniors,
+            # the largest of the day, as for the bays: a shift can add juniors to a centre with none
+            "Mechanic": scenario.capacity("mechanics"),
+            "Junior": scenario.capacity("juniors"),
         },
         "lanes": [_lane(r) for r in runs],
         "style": {
