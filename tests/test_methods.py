@@ -3,6 +3,7 @@ Morris screening, the patience fit, bookings and waits for parts."""
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import replace
 from pathlib import Path
 
@@ -69,6 +70,29 @@ class TestOcba:
         full = sweep(facilities, "des", SMALL, reps=4, workers=1)
         smart = sweep(facilities, "des", SMALL, reps=4, workers=1, method="ocba")
         assert full.loc[0, "general_bays"] == smart.loc[0, "general_bays"]
+
+    def test_an_objective_with_no_data_anywhere_spends_the_budget(self) -> None:
+        # Nobody arrives, so every completion rate is NaN: nothing to rank on, no crash.
+        nobody = Scenario(horizon=60.0, params=replace(D, arrivals=p.Arrivals(per_hour=1e-6)))
+        facilities = [p.Facility(general_bays=g) for g in (1, 2, 3)]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = sweep(
+                facilities,
+                "des",
+                nobody,
+                reps=10,
+                objective="completion",
+                workers=1,
+                method="ocba",
+                budget=25,
+            )
+        assert result["days"].sum() == 25
+        assert result["contender"].all()
+
+    def test_no_data_shares_the_days_evenly(self) -> None:
+        share = ocba(np.full(3, -np.inf), np.zeros(3), leader=0)
+        np.testing.assert_allclose(share, 1 / 3)
 
     def test_bad_budget(self) -> None:
         with pytest.raises(ValueError, match="budget"):

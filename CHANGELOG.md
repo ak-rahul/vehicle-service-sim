@@ -9,6 +9,8 @@
 - **Absences.** Each member of staff can be off sick for the day (`[absences] rate`), the same people in both models and every set-up. Whoever is off is not paid.
 - **Junior mechanics.** A pool can have juniors (`juniors`, `-J`) who do express jobs only, for less pay. An express job takes whichever kind is free first.
 - Infinity is refused wherever a number is read (`hours`, `demand`, `per_hour`, a rush multiple, any time or price). A centre file with `demand = inf` used to load, and the day then never ended. `overtime` must be `true` or `false`; the string `"no"` used to read as true.
+- A day too big to finish is refused too, though every number in it is finite. `--demand 1e308` used to hang. A scenario may run for at most a year and propose at most a million arrivals (walk-ins at the day's peak rate for the whole horizon, plus bookings), and a day may have at most 10,000 booking slots.
+- In `Run.visits`, the columns that can be missing (`left`, the stage waits, `gave_up_after`, the moods) are floats with NaN for missing values. They used to be objects holding `None`, so `describe()` left them out.
 - A time or patience that is not a distribution (a bare number, say) is refused where it is set, not when the first vehicle draws from it.
 - `vssim` reports a `--save` or `--out` it cannot write, and Ctrl-C, in one line instead of a traceback.
 - *Turned away at triage* counts vehicles triaged and out of their bay, as *repaired* does. A vehicle still in its bay at closing used to count as turned away.
@@ -23,6 +25,7 @@
 - **Morris screening** (`vssim sens --morris N`): elementary effects with every assumption moving at once, so interactions show up as spread.
 - **Patience from data** (`vssim fit --seen … --gave-up …`): one patience factor, fitted by maximum likelihood to waits that ended in giving up or in being served, with a profile-likelihood interval.
 - `stress` refuses an infinite or NaN demand level up front.
+- An OCBA sweep whose objective is missing for every set-up (a completion rate on days nobody came) shares its budget evenly. It used to crash with `cannot convert float NaN to integer`. Sweeps no longer print `Mean of empty slice` warnings either.
 - `vssim fit` finds the opening hours of a centre open across midnight (20:00 to 04:00, say), and counts each night once. It used to report such a centre open all day from midnight.
 - The *Wages* assumption in sensitivity and Morris turns juniors' pay too; it used to leave it out.
 - If the process pool breaks part-way, only the unfinished work runs inline. It all used to run again, and its progress was counted twice, so an OCBA sweep could stop short of its budget.

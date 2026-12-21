@@ -443,6 +443,10 @@ class Goodwill:
 
 # ─── Bookings and absences ─────────────────────────────────────────────────────
 
+MAX_BOOKINGS: Final = 10_000
+"""The most booking slots a day may have. Each is listed before the day starts,
+so an absurd count would fill memory before any check on the day could run."""
+
 
 @dataclass(frozen=True, slots=True)
 class Bookings:
@@ -464,6 +468,10 @@ class Bookings:
 
     def __post_init__(self) -> None:
         _whole("bookings.per_day", self.per_day, 0)
+        if self.per_day > MAX_BOOKINGS:
+            raise ValueError(
+                f"bookings.per_day must be at most {MAX_BOOKINGS:,}, got {self.per_day:,}"
+            )
         _number("bookings.first", self.first, high=24.0)
         _number("bookings.last", self.last, high=24.0)
         if self.last < self.first:

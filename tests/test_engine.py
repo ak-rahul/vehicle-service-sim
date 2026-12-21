@@ -7,7 +7,14 @@ import pandas as pd
 import pytest
 
 from vssim import params as p
-from vssim.engine import MODELS, OUTCOMES, Scenario, simulate
+from vssim.engine import (
+    MAX_HORIZON,
+    MODELS,
+    NUMERIC_VISIT_COLUMNS,
+    OUTCOMES,
+    Scenario,
+    simulate,
+)
 from vssim.kpis import kpis
 
 D = p.DEFAULT
@@ -160,6 +167,40 @@ def test_rejects_bad_arguments(kwargs: dict[str, object], error: type[Exception]
 def test_scenario_validation(kwargs: dict[str, float]) -> None:
     with pytest.raises(ValueError):
         Scenario(**kwargs)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        # Finite, but a day that would never finish: refused up front, not left to hang.
+        ({"demand": 1e308, "horizon": 0.6}, "arrive"),
+        ({"demand": 1e5}, "arrive"),
+        ({"params": p.Params(arrivals=p.Arrivals(per_hour=1e300))}, "arrive"),
+        # A brief, enormous rush is proposed at its rate all day: that is the work to bound.
+        ({"params": p.Params(arrivals=p.Arrivals(rush=((0.0, 1e-6, 1e9),)))}, "arrive"),
+        ({"horizon": MAX_HORIZON + 1.0}, "horizon"),
+        ({"horizon": 1e300}, "horizon"),
+    ],
+)
+def test_scenario_refuses_a_day_too_big_to_simulate(kwargs: dict[str, object], match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        Scenario(**kwargs)  # type: ignore[arg-type]
+
+
+def test_bookings_are_bounded() -> None:
+    with pytest.raises(ValueError, match="per_day"):
+        p.Bookings(per_day=10**9)
+
+
+def test_the_largest_allowed_day_is_accepted() -> None:
+    Scenario(horizon=MAX_HORIZON, demand=1.0)
+
+
+def test_numeric_visit_columns_are_floats(run) -> None:  # type: ignore[no-untyped-def]
+    # Missing values are NaN, not None, so describe() and numpy see every column.
+    for column in NUMERIC_VISIT_COLUMNS:
+        assert run.visits[column].dtype == float, column
+    assert set(NUMERIC_VISIT_COLUMNS) <= set(run.visits.describe().columns)
 
 
 def test_bay_is_chosen_when_the_vehicle_reaches_the_bays() -> None:

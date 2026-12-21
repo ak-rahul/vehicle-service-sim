@@ -400,7 +400,13 @@ def ocba(means: np.ndarray, spreads: np.ndarray, leader: int) -> np.ndarray:
     A rival's share grows with (spread / gap)²: close calls on noisy days need
     the most days. With common random numbers the leader is compared on paired
     days, so it gets as many as the busiest rival, not the usual formula's more.
+
+    When the leader has no score at all (its objective was NaN on every day,
+    say a completion rate on days nobody came), there is nothing to compare,
+    and every facility gets an equal share.
     """
+    if not np.isfinite(means[leader]):
+        return np.full(len(means), 1.0 / len(means))
     gaps = np.maximum(means[leader] - means, 1e-9 * (1.0 + abs(means[leader])))
     weights = (np.maximum(spreads, 1e-12) / gaps) ** 2
     weights[leader] = 0.0
@@ -505,8 +511,14 @@ def sweep(
         values: np.ndarray = sign * days[i][goal.kpi].to_numpy(float)
         return values
 
+    def mean_score(i: int) -> float:
+        """Mean score over the days with one; NaN (and no warning) when there are none."""
+        values = score(i)
+        values = values[~np.isnan(values)]
+        return float(values.mean()) if len(values) else math.nan
+
     def leader_of(alive: Sequence[int]) -> int:
-        means = [np.nanmean(score(i)) if len(days[i]) else -np.inf for i in alive]
+        means = [mean_score(i) for i in alive]
         return alive[int(np.nanargmax(means))] if not np.isnan(means).all() else alive[0]
 
     if method == "ocba":
@@ -515,7 +527,7 @@ def sweep(
         while simulated < total:
             leader = leader_of(range(count))
             n = np.array([len(d) for d in days])
-            means = np.array([np.nanmean(score(i)) for i in range(count)])
+            means = np.array([mean_score(i) for i in range(count)])
             spreads = np.array([_spread(score(leader), score(i)) for i in range(count)])
             share = ocba(np.nan_to_num(means, nan=-np.inf), spreads, leader)
             room = reps - n

@@ -78,6 +78,27 @@ SAMPLE_EVERY = 1.0
 OVERTIME_LIMIT = 24 * 60.0
 """The longest the crew stays on after closing, in minutes: a backstop."""
 
+MAX_HORIZON = 366 * 1440.0
+"""The longest day a scenario may simulate, in minutes: a year. The queues are
+sampled every minute, so a longer one fills memory before it finishes."""
+
+MAX_ARRIVALS = 1_000_000
+"""The most arrivals a scenario may propose: walk-ins at the day's peak rate
+for the whole horizon, plus every booking. A bound on the work, far above any
+real centre, so a mistyped demand or rate is refused instead of running forever."""
+
+NUMERIC_VISIT_COLUMNS: tuple[str, ...] = (
+    "mood_start",
+    "left",
+    "wait_advisor",
+    "wait_inspection",
+    "wait_bay",
+    "wait_mechanic",
+    "gave_up_after",
+    "mood_end",
+)
+"""Columns of ``Run.visits`` that may be missing: floats, with NaN for missing."""
+
 Process = Generator[simpy.Event, Any, None]
 
 
@@ -108,6 +129,11 @@ class Scenario:
             number = isinstance(value, int | float) and not isinstance(value, bool)
             if not number or not math.isfinite(value) or not value > 0:
                 raise ValueError(f"{name} must be a positive number, got {value!r}")
+        if self.horizon > MAX_HORIZON:
+            raise ValueError(
+                f"horizon must be at most {MAX_HORIZON:g} minutes ({MAX_HORIZON / 60:g} hours, a "
+                f"year), got {self.horizon!r}"
+            )
         if not isinstance(self.overtime, bool):
             raise TypeError(f"overtime must be True or False, got {self.overtime!r}")
         object.__setattr__(self, "shifts", tuple(self.shifts))
@@ -128,6 +154,17 @@ class Scenario:
                     raise ValueError(
                         f"{resource} shifts overlap: {before.label()}, {after.label()}"
                     )
+        # Finite is not enough: demand 1e308 is finite, and its day never ends.
+        proposed = self.params.arrivals.peak * self.demand * self.horizon + len(
+            self.params.bookings.slots(self.horizon)
+        )
+        if not proposed <= MAX_ARRIVALS:
+            many = f"{proposed:,.0f}" if proposed < 1e12 else f"{proposed:.2g}"
+            raise ValueError(
+                f"up to {many} vehicles could arrive, more than the "
+                f"{MAX_ARRIVALS:,} one run can simulate: lower the demand, the arrival "
+                "rate or its busiest rush, or the hours"
+            )
 
     def with_facility(self, facility: p.Facility) -> Scenario:
         return replace(self, facility=facility)
@@ -718,6 +755,7 @@ def simulate(
     frame = pd.DataFrame(
         [asdict(visit) for visit, _ in visits], columns=list(Visit.__dataclass_fields__)
     ).drop(columns="queue_joined")
+    frame = frame.astype(dict.fromkeys(NUMERIC_VISIT_COLUMNS, float))
     trace = pd.DataFrame(samples)
     trace = trace[trace["time"] < closed_at].reset_index(drop=True)
     return Run(
