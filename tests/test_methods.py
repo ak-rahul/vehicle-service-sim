@@ -174,6 +174,20 @@ class TestPatienceFit:
         with pytest.raises(ValueError, match="at least 5"):
             fit_patience(np.array([3.0]), np.array([1.0, 2.0]), D.customers)
 
+    def test_waits_no_factor_can_explain_are_refused(self) -> None:
+        """Waits of years: the fit used to stop at the search's edge, ×100, and report it."""
+        with pytest.raises(ValueError, match="×100"):
+            fit_patience(np.full(10, 1e7), np.full(10, 5.0), D.customers)
+
+    def test_very_short_patience_keeps_its_size(self) -> None:
+        quick = p.Customers(
+            personalities=(p.Personality("Quick", 1.0, p.LogNormal(0.3, 0.1), 3, 0.01),)
+        )
+        rng = np.random.default_rng(3)
+        gave_up = np.array([quick.personalities[0].patience.draw(rng) / 50 for _ in range(40)])
+        fitted, result = fit_patience(gave_up, gave_up / 2, quick)
+        assert fitted.personalities[0].patience.mean == pytest.approx(0.3 * result.factor, rel=1e-3)
+
 
 class TestBookingsAndParts:
     def test_booked_customers_turn_up_and_never_drive_past(self) -> None:

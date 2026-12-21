@@ -327,6 +327,13 @@ def build_parser() -> argparse.ArgumentParser:
     fi.add_argument(
         "--gave-up", metavar="COL", help="when a customer never seen left; fits patience"
     )
+    fi.add_argument(
+        "--dayfirst",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="read 5/3 as 5 March, or with --no-dayfirst as 3 May (default: work it out, "
+        "and ask when the dates read both ways; year-first dates need neither)",
+    )
     fi.add_argument("-c", "--config", type=Path, metavar="FILE", help="start from this centre")
 
     pl = sub.add_parser("plate", help="draw one day, both models, as a printed plate")
@@ -651,7 +658,16 @@ def cmd_fit(args: argparse.Namespace) -> int:
     except (OSError, pd.errors.ParserError, UnicodeDecodeError) as exc:
         raise ValueError(f"cannot read {args.data}: {exc}") from exc
     base = cfg.load(args.config) if args.config else None
-    result = fit(frame, args.arrived, args.started, args.finished, base, args.seen, args.gave_up)
+    result = fit(
+        frame,
+        args.arrived,
+        args.started,
+        args.finished,
+        base,
+        args.seen,
+        args.gave_up,
+        dayfirst=args.dayfirst,
+    )
     print(result.summary(), file=sys.stderr if not args.out else sys.stdout)
     text = cfg.dumps(result.scenario)
     if args.out:

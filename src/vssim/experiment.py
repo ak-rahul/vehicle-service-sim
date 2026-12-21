@@ -238,6 +238,8 @@ def stress(
     if not levels or not all(math.isfinite(d) and d > 0 for d in levels):
         raise ValueError(f"demand levels must be positive, got {list(demands)!r}")
     scenario = scenario or Scenario()
+    # Every level is a valid scenario, or the error is raised now, before any day runs.
+    expected = {d: replace(scenario, demand=d).expected_arrivals() for d in levels}
     tasks = [(d, m) for d in levels for m in MODELS]
     count = 0
 
@@ -249,7 +251,6 @@ def stress(
 
     job = partial(_stress_days, scenario=scenario, seed=seed, reps=reps)
     days = dict(zip(tasks, _map(job, tasks, workers, tick), strict=True))
-    expected = {d: replace(scenario, demand=d).expected_arrivals() for d in levels}
     rows = [
         {"demand": d, **_paired(k.key, days[d, "des"], days[d, "hybrid"], expected[d])}
         for d in levels
@@ -679,6 +680,17 @@ KNOB: dict[str, Knob] = {k.key: k for k in KNOBS}
 GOODWILL_KPIS = ("customers_lost", "goodwill", "net_value")
 
 
+def _check_turns(scenario: Scenario, keys: Sequence[str], change: float) -> None:
+    """Turn each assumption to both ends of its range now, so one that cannot go
+    that far (a decay pushed past its limit, say) fails before any day runs."""
+    for key in keys:
+        for factor in (1.0 - change, 1.0 + change):
+            try:
+                KNOB[key].turn(scenario, factor)
+            except ValueError as exc:
+                raise ValueError(f"{KNOB[key].label} ×{factor:g}: {exc}") from exc
+
+
 def _knob_days(
     task: tuple[str, float], scenario: Scenario, model: Model, seed: int, reps: int
 ) -> pd.DataFrame:
@@ -723,6 +735,7 @@ def sensitivity(
     unknown = sorted(set(keys) - set(KNOB))
     if unknown:
         raise ValueError(f"unknown assumptions {unknown}; choose from {sorted(KNOB)}")
+    _check_turns(scenario, keys, change)
     tasks = [("", 1.0)] + [(k, f) for k in keys for f in (1.0 - change, 1.0 + change)]
     count = 0
 
@@ -824,6 +837,7 @@ def morris(
         raise ValueError(f"unknown assumptions {unknown}; choose from {sorted(KNOB)}")
     if not keys:
         raise ValueError("no assumptions to screen")
+    _check_turns(scenario, keys, change)
 
     rng = np.random.default_rng([seed, 0x6D6F7272])  # the design has a stream of its own
     step = MORRIS_LEVELS / (2 * (MORRIS_LEVELS - 1))  # 2/3 of the range: every level is used

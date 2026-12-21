@@ -159,6 +159,7 @@ uv run vssim config big.toml -g 8 -M 6     # with changes
 uv run vssim day -c examples/overloaded.toml   # one of the examples
 uv run vssim fit visits.csv -o centre.toml --started work_start --finished work_end
 uv run vssim fit visits.csv -o centre.toml --seen desk_start --gave-up left_at
+uv run vssim fit visits.csv -o centre.toml --dayfirst   # dates written 5/3/2025 for 5 March
 ```
 
 See [your own centre](#your-own-centre). `vssim config` with no path prints to the terminal. In Windows PowerShell 5, give a path rather than redirecting with `>`, which saves the file as UTF-16.
@@ -252,7 +253,7 @@ Booked customers never drive past a queue, and `--demand` scales walk-ins only. 
 uv run vssim fit visits.csv -o centre.toml --arrived checked_in --started work_start --finished work_end
 ```
 
-Any date-time format pandas can read works. Repairs longer than a day are dropped as vehicles left overnight. The fit needs at least 20 visits, and a few weeks of data give a steady hourly profile.
+Any date-time format pandas can read works. Year-first dates (`2025-03-05 09:15`) have one reading. For others, `vssim fit` reads 5/3 as 5 March or 3 May, whichever fits every row; when both do, as in a file that never reaches the 13th, it stops and asks you to say which with `--dayfirst` (5 March) or `--no-dayfirst` (3 May). A cell that is not a date-time stops the fit and is named, rather than being dropped quietly; blank cells are fine. Repairs longer than a day are dropped as vehicles left overnight. The fit needs at least 20 visits, and a few weeks of data give a steady hourly profile.
 
 **Fitting patience.** If you also record when the front desk started on each vehicle (blank if it never did) and when customers who were never seen left, `--seen` and `--gave-up` fit patience too. Customers who were served still count: their wait shows their patience was at least that long. The fit scales every personality's patience by one factor and prints it with a 95% interval; it needs at least five customers who gave up, and a few dozen make the interval useful. Without these columns patience keeps its assumed value: [what matters](#what-matters) shows whether your conclusions depend on it.
 

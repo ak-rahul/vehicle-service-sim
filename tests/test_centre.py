@@ -238,6 +238,64 @@ class TestFit:
         counts[list(busy)] = 10
         assert opening_hours(counts, 1) == expected
 
+    @staticmethod
+    def _written(frame: pd.DataFrame, format: str) -> pd.DataFrame:
+        return frame.apply(lambda column: column.dt.strftime(format))
+
+    def test_day_first_dates_are_read_day_first(self) -> None:
+        """13/03 can only be day first: it used to read month first, and drop as NaT
+        every date whose day is past the 12th, without a word."""
+        truth = fit(_records(), started="started", finished="finished")
+        text = self._written(_records(), "%d/%m/%Y %H:%M:%S")
+        result = fit(text, started="started", finished="finished")
+        assert result.visits == truth.visits and result.days == truth.days
+        assert result.scenario == truth.scenario
+
+    def test_dates_that_read_both_ways_need_telling(self) -> None:
+        records = _records(days=10)
+        records = records.apply(
+            lambda c: c - np.timedelta64(2, "D")
+        )  # 1-10 March: all could be months
+        text = self._written(records, "%d/%m/%Y %H:%M:%S")
+        with pytest.raises(ValueError, match="dayfirst"):
+            fit(text, started="started", finished="finished")
+        result = fit(text, started="started", finished="finished", dayfirst=True)
+        assert result.scenario == fit(records, started="started", finished="finished").scenario
+        fit(text, started="started", finished="finished", dayfirst=False)  # the user's call
+
+    def test_iso_dates_ignore_dayfirst(self) -> None:
+        """Year first has one reading; pandas would read 2025-03-05 as 3 May given dayfirst."""
+        truth = fit(_records(), started="started", finished="finished")
+        text = self._written(_records(), "%Y-%m-%d %H:%M:%S")
+        result = fit(text, started="started", finished="finished", dayfirst=True)
+        assert result.days == truth.days and result.scenario == truth.scenario
+
+    def test_a_value_that_is_not_a_date_is_reported(self) -> None:
+        text = self._written(_records(), "%Y-%m-%d %H:%M:%S")
+        text.loc[5, "arrived"] = "closed"
+        with pytest.raises(ValueError, match=r"1 of .* 'arrived' .*'closed'"):
+            fit(text)
+
+    def test_dayfirst_on_the_command_line(
+        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        records = _records(days=10).apply(lambda c: c - np.timedelta64(2, "D"))
+        data = tmp_path / "visits.csv"
+        self._written(records, "%d/%m/%Y %H:%M").to_csv(data, index=False)
+        assert main(["fit", str(data)]) == 2
+        assert "--dayfirst" in capsys.readouterr().err
+        assert main(["fit", str(data), "--dayfirst"]) == 0
+        printed = capsys.readouterr()
+        assert "visits over 10 days" in printed.out + printed.err
+        assert main(["fit", str(data), "--no-dayfirst"]) == 0
+
+    def test_very_short_repairs_keep_their_size(self) -> None:
+        """Rounding to hundredths of a minute used to make a 0.003-minute repair 0, and crash."""
+        quick = _records()
+        quick["finished"] = quick["started"] + pd.to_timedelta(0.2, unit="s")
+        result = fit(quick, started="started", finished="finished")
+        assert result.scenario.params.times.repair_general.mean == pytest.approx(0.2 / 60, rel=1e-3)
+
     def test_bad_input(self) -> None:
         with pytest.raises(ValueError, match="no column"):
             fit(_records(), arrived="when")

@@ -407,7 +407,11 @@ def _sidebar() -> tuple[Scenario, int, int]:
         counts["juniors"] = 0  # juniors work beside a pool; with none they are not there
     facility = facility_of(counts)
     params = _with_extras(st.session_state["params"], st.session_state)
-    scenario = Scenario(facility, hours * 60.0, demand, overtime, params=params)
+    try:
+        scenario = Scenario(facility, hours * 60.0, demand, overtime, params=params)
+    except ValueError as exc:  # a centre file's rate, say, that is too much at these hours
+        st.error(f"This day cannot be simulated: {exc}")
+        st.stop()
     try:
         scenario = replace(scenario, shifts=_shifts(rows))
     except ValueError as exc:
@@ -615,14 +619,19 @@ def _what_matters(scenario: Scenario, seed: int) -> None:
             bar.progress(done / total, f"{done} of {total} runs")
 
         kpi = OBJECTIVES[objective].kpi
-        if how == "morris":
-            st.session_state["morris_result"] = morris(
-                scenario, model, kpi, change, seed, reps, paths, progress=tick
-            )
-        else:
-            st.session_state["sens_result"] = sensitivity(
-                scenario, model, kpi, change, seed, reps, progress=tick
-            )
+        try:
+            if how == "morris":
+                st.session_state["morris_result"] = morris(
+                    scenario, model, kpi, change, seed, reps, paths, progress=tick
+                )
+            else:
+                st.session_state["sens_result"] = sensitivity(
+                    scenario, model, kpi, change, seed, reps, progress=tick
+                )
+        except ValueError as exc:  # an assumption that cannot be turned that far
+            bar.empty()
+            st.error(str(exc))
+            return
         st.session_state["sens_shown"] = how
         bar.empty()
     shown = st.session_state.get("sens_shown")
@@ -675,7 +684,12 @@ def _under_pressure(scenario: Scenario, seed: int) -> None:
         def tick(done: int, total: int) -> None:
             bar.progress(done / total, f"{done} of {total} model-levels")
 
-        st.session_state["stress_result"] = stress(scenario, levels, seed, reps, progress=tick)
+        try:
+            st.session_state["stress_result"] = stress(scenario, levels, seed, reps, progress=tick)
+        except ValueError as exc:  # a level too busy to simulate
+            bar.empty()
+            st.error(str(exc))
+            return
         bar.empty()
     if "stress_result" not in st.session_state:
         return

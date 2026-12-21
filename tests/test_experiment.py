@@ -410,6 +410,70 @@ def test_a_centre_file_beyond_the_sidebar_is_fitted_not_fatal() -> None:
     assert any("demand 5 → 3" in n for n in notes)
 
 
+@pytest.mark.slow
+def test_a_day_too_big_to_simulate_is_reported_not_fatal() -> None:
+    """A centre file's rate that is fine as written, but too much at 24 hours and ×3."""
+    from streamlit.testing.v1 import AppTest
+
+    def page() -> None:
+        import streamlit as st
+
+        from vssim import params as p
+        from vssim.dashboard import _sidebar
+
+        st.session_state.setdefault("params", p.Params(arrivals=p.Arrivals(per_hour=10_000)))
+        st.session_state.setdefault("hours", 24)
+        st.session_state.setdefault("demand", 3.0)
+        _sidebar()
+        st.session_state["reached"] = True
+
+    app = AppTest.from_function(page, default_timeout=60)
+    app.run()
+    assert not app.exception, app.exception
+    assert any("could arrive" in e.value for e in app.error)
+    assert "reached" not in app.session_state  # the page stops rather than simulate
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tab", ["matters", "pressure"])
+def test_an_analysis_that_cannot_run_is_reported_not_fatal(tab: str) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    def page(tab: str) -> None:
+        from dataclasses import replace
+
+        from vssim import params as p
+        from vssim.dashboard import _under_pressure, _what_matters
+        from vssim.engine import Scenario
+
+        d = p.DEFAULT
+        # Valid as it stands, but decay ×1.5 passes its limit of 1, and demand ×4 puts
+        # 1.2 million arrivals through four hours. Both are found before anything runs.
+        cross = tuple(replace(q, decay=0.9) for q in d.customers.personalities)
+        params = replace(
+            d,
+            customers=replace(d.customers, personalities=cross),
+            arrivals=p.Arrivals(per_hour=50_000.0),
+        )
+        scenario = Scenario(horizon=240.0, params=params)
+        if tab == "matters":
+            _what_matters(scenario, 1)
+        else:
+            _under_pressure(scenario, 1)
+
+    app = AppTest.from_function(page, default_timeout=60, kwargs={"tab": tab})
+    app.run()
+    assert not app.exception, app.exception
+    if tab == "matters":
+        app.slider(key="sens_x").set_value(0.5)
+        app.button(key="sens_run").click().run()
+    else:
+        app.multiselect(key="stress_levels").set_value([1.0, 4.0])
+        app.button(key="stress_run").click().run()
+    assert not app.exception, app.exception
+    assert app.error, "the reason should be shown"
+
+
 def test_a_pool_that_breaks_part_way_finishes_inline_without_repeating(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

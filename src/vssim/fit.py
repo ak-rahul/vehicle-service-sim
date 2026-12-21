@@ -27,6 +27,7 @@ as a centre file by :func:`vssim.config.dumps`.
 from __future__ import annotations
 
 import math
+import warnings
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -40,6 +41,16 @@ MIN_SHARE = 0.01
 """An hour of the day counts as open if it sees at least this share of arrivals."""
 MAX_REPAIR = 24 * 60.0
 """Repairs longer than a day are treated as vehicles left overnight, not as work."""
+FACTOR_RANGE = (0.01, 100.0)
+"""The patience factors the fit searches between."""
+
+
+def _tidy(value: float, places: int = 2) -> float:
+    """``value`` rounded for a centre file: to ``places`` decimals, but never to fewer
+    than four significant digits, so a small number is never rounded away to 0."""
+    if value == 0.0 or not math.isfinite(value):
+        return value
+    return round(value, max(places, 3 - math.floor(math.log10(abs(value)))))
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,7 +140,7 @@ def fit_patience(
         raise ValueError(
             f"need at least 5 customers who gave up to fit patience, found {len(left)}"
         )
-    bounds = (math.log(0.01), math.log(100.0))
+    bounds = (math.log(FACTOR_RANGE[0]), math.log(FACTOR_RANGE[1]))
 
     def cost(x: float) -> float:
         value = _log_likelihood(x, left, stayed, customers)
@@ -137,6 +148,14 @@ def fit_patience(
 
     best = optimize.minimize_scalar(cost, bounds=bounds, method="bounded", options={"xatol": 1e-6})
     peak = -float(best.fun)
+    # At the edge of the search, or where no factor gives the data any chance at all,
+    # the "best" factor is an artefact of the search, not an estimate.
+    if peak <= -1e300 or min(abs(best.x - b) for b in bounds) < 1e-3:
+        raise ValueError(
+            "no patience factor between "
+            f"×{FACTOR_RANGE[0]:g} and ×{FACTOR_RANGE[1]:g} fits these waits: check that the "
+            "times are right and that the seen and gave-up columns are the right way round"
+        )
     # profile-likelihood interval: where the log-likelihood is within χ²₁(0.95)/2 of its peak
     drop = float(stats.chi2.ppf(0.95, 1)) / 2.0
 
@@ -149,9 +168,7 @@ def fit_patience(
     scaled = tuple(
         replace(
             q,
-            patience=p.LogNormal(
-                round(q.patience.mean * factor, 2), round(q.patience.std * factor, 2)
-            ),
+            patience=p.LogNormal(_tidy(q.patience.mean * factor), _tidy(q.patience.std * factor)),
         )
         for q in customers.personalities
     )
@@ -182,12 +199,56 @@ def opening_hours(counts: np.ndarray, least: float) -> tuple[int, int]:
     return (end + 1) % 24, 24 - longest
 
 
-def _times(frame: pd.DataFrame, column: str) -> pd.Series:
+def _read(text: pd.Series, dayfirst: bool) -> pd.Series:
+    with warnings.catch_warnings():  # pandas' doubts about the day order: settled by the caller
+        warnings.simplefilter("ignore", UserWarning)
+        return pd.to_datetime(text, errors="coerce", dayfirst=dayfirst)
+
+
+def _times(frame: pd.DataFrame, column: str, dayfirst: bool | None = None) -> pd.Series:
+    """The column as date-times; blank cells are NaT.
+
+    Year-first dates (ISO 8601) have one reading and ignore ``dayfirst``. Others
+    are read day first or month first as ``dayfirst`` says; with ``None``, the
+    reading that fits every value, and an error if both do and they disagree
+    (5/3 is 5 March or 3 May, and the data cannot say which). A value that is
+    not a date-time is an error, not a row quietly dropped.
+    """
     if column not in frame:
         raise ValueError(
             f"no column {column!r}; the file has: {', '.join(map(str, frame.columns))}"
         )
-    return pd.to_datetime(frame[column], errors="coerce")
+    values = frame[column]
+    if pd.api.types.is_datetime64_any_dtype(values):
+        return values
+    text = values.astype("string").str.strip()
+    text = text.mask(text == "")
+    given = text.notna()
+    iso: pd.Series = pd.to_datetime(text, format="ISO8601", errors="coerce")
+    if iso[given].notna().all():
+        return iso
+    if dayfirst is None:
+        months, days = _read(text, dayfirst=False), _read(text, dayfirst=True)
+        whole_months, whole_days = months[given].notna().all(), days[given].notna().all()
+        differ = given & (months != days)
+        if whole_months and whole_days and differ.any():
+            first = int(np.flatnonzero(differ.to_numpy(dtype=bool))[0])
+            raise ValueError(
+                f"{column!r} reads two ways: {text.iloc[first]!r} is "
+                f"{days.iloc[first]:%d %B %Y} day first, {months.iloc[first]:%d %B %Y} month "
+                "first; say which with --dayfirst or --no-dayfirst"
+            )
+        parsed = days if whole_days and not whole_months else months
+    else:
+        parsed = _read(text, dayfirst)
+    bad = given & parsed.isna()
+    if bad.any():
+        hint = "" if dayfirst else "; if the dates are day first, pass --dayfirst"
+        raise ValueError(
+            f"{int(bad.sum())} of {int(given.sum())} values in {column!r} are not "
+            f"date-times, such as {text[bad].iloc[0]!r}{hint}"
+        )
+    return parsed
 
 
 def fit(
@@ -198,15 +259,22 @@ def fit(
     base: Scenario | None = None,
     seen: str | None = None,
     gave_up: str | None = None,
+    dayfirst: bool | None = None,
 ) -> Fit:
     """Estimate arrivals (and repair times and patience, if given) from one row per visit.
 
     ``seen``: when the front desk started on the vehicle, blank if it never
     did. ``gave_up``: when a customer who was never seen left. Rows with
     neither (drove past, or not recorded) are left out of the patience fit.
+    ``dayfirst``: read 5/3 as 5 March (True) or 3 May (False); ``None`` works
+    it out, and asks when the dates read both ways. Year-first dates ignore it.
     """
     base = base or Scenario()
-    when = _times(frame, arrived).dropna()
+
+    def times(column: str) -> pd.Series:
+        return _times(frame, column, dayfirst)
+
+    when = times(arrived).dropna()
     if len(when) < 20:
         raise ValueError(f"need at least 20 usable arrival times, found {len(when)}")
     by_hour = when.dt.hour.value_counts().reindex(range(24), fill_value=0)
@@ -222,24 +290,24 @@ def fit(
         for h, r in enumerate(rate)
         if abs(r / per_hour - 1.0) > 0.05
     )
-    params = replace(base.params, arrivals=p.Arrivals(round(per_hour, 3), rush))
+    params = replace(base.params, arrivals=p.Arrivals(_tidy(per_hour, 3), rush))
 
     repairs = 0
     if started and finished:
-        minutes = (_times(frame, finished) - _times(frame, started)).dt.total_seconds() / 60.0
+        minutes = (times(finished) - times(started)).dt.total_seconds() / 60.0
         minutes = minutes[(minutes > 0) & (minutes <= MAX_REPAIR)].dropna()
         repairs = len(minutes)
         if repairs >= 2:
-            fitted = p.LogNormal(round(float(minutes.mean()), 2), round(float(minutes.std()), 2))
+            fitted = p.LogNormal(_tidy(float(minutes.mean())), _tidy(float(minutes.std())))
             params = replace(params, times=replace(params.times, repair_general=fitted))
     elif started or finished:
         raise ValueError("give both --started and --finished, or neither")
 
     patience = None
     if seen and gave_up:
-        start = _times(frame, arrived)
-        served = (_times(frame, seen) - start).dt.total_seconds() / 60.0
-        left = (_times(frame, gave_up) - start).dt.total_seconds() / 60.0
+        start = times(arrived)
+        served = (times(seen) - start).dt.total_seconds() / 60.0
+        left = (times(gave_up) - start).dt.total_seconds() / 60.0
         left = left[served.isna()]  # seen in the end: the wait was not given up
         customers, patience = fit_patience(left.dropna(), served.dropna(), params.customers)
         params = replace(params, customers=customers)
